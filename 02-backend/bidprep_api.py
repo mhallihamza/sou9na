@@ -155,17 +155,20 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class Upload(Body):
+class VaultDocumentFields(Body):
     document_type: Text
     title: Text
-    filename: Text
-    content_base64: str = Field(max_length=MAX_FILE * 4 // 3 + 4)
-    issuer: Text
-    issue_date: date
+    issuer: Text | None = None
+    issue_date: date | None = None
     expiry_date: date | None = None
     expiry_not_applicable: bool = False
     notes: str | None = Field(default=None, max_length=800)
     document_id: UUID | None = None
+
+
+class Upload(VaultDocumentFields):
+    filename: Text
+    content_base64: str = Field(max_length=MAX_FILE * 4 // 3 + 4)
 
 
 class DocumentMetadata(Body):
@@ -328,12 +331,12 @@ def vault(offset: int = Query(0, ge=0), size: int = Query(30, ge=1, le=100), com
     cid = company["id"]
     with tenant(cid) as conn:
         types = conn.execute("SELECT * FROM bidprep.document_types ORDER BY category,code").fetchall()
-        docs = conn.execute("""SELECT d.id,d.title,d.document_type,v.id AS version_id,v.version,v.filename,
+        docs = conn.execute("""SELECT d.id,d.title,d.document_type,v.id AS version_id,v.version,v.filename,v.sha256,
                  v.issuer,v.issue_date,v.expiry_date,v.expiry_not_applicable,v.notes,v.scan_status
           FROM bidprep.company_documents d JOIN LATERAL (
             SELECT * FROM bidprep.document_versions WHERE company_id=d.company_id AND document_id=d.id
             ORDER BY version DESC LIMIT 1) v ON true
-          WHERE d.company_id=%s AND d.deleted_at IS NULL ORDER BY d.created_at DESC LIMIT %s OFFSET %s""",
+          WHERE d.company_id=%s AND d.deleted_at IS NULL ORDER BY d.created_at DESC,d.id DESC LIMIT %s OFFSET %s""",
                             (cid, size, offset)).fetchall()
         for row in docs:
             row["status"] = document_status(row, today(), limit("EXPIRY_DAYS", 30))
@@ -345,7 +348,8 @@ def vault(offset: int = Query(0, ge=0), size: int = Query(30, ge=1, le=100), com
 def upload(body: Upload, company=Depends(access)):
     cid = company["id"]
     key = encrypt_key()
-    if body.issue_date > today() or (body.expiry_date and (body.expiry_not_applicable or body.expiry_date < body.issue_date)):
+    if (body.issue_date and body.issue_date > today()) or (body.expiry_date and
+            (body.expiry_not_applicable or (body.issue_date and body.expiry_date < body.issue_date))):
         raise HTTPException(422, "Dates de la pièce incompatibles.")
     try:
         content = base64.b64decode(body.content_base64, validate=True)
@@ -354,6 +358,10 @@ def upload(body: Upload, company=Depends(access)):
     filename, media_type, digest, state = intake(body.filename, content)
     with tenant(cid) as conn:
         lock_company(conn, cid)
+        if not body.document_id:
+            existing = existing_vault_document(conn, cid, digest)
+            if existing:
+                return {**existing, "already_present": True}
         version = save_upload(conn, cid, body, filename, media_type, digest, state, content, key)
     if state == "clean":
         version["review"] = bidprep_review.review(
@@ -361,6 +369,38 @@ def upload(body: Upload, company=Depends(access)):
             validity=document_status({**body.model_dump(), "scan_status": state}, today()),
         )
     return version
+
+
+def existing_vault_document(conn, cid, digest):
+    return conn.execute("""SELECT v.id,v.document_id,v.version,v.scan_status
+        FROM bidprep.company_documents d JOIN LATERAL (
+            SELECT id,document_id,version,scan_status,sha256 FROM bidprep.document_versions
+            WHERE company_id=d.company_id AND document_id=d.id ORDER BY version DESC LIMIT 1
+        ) v ON true WHERE d.company_id=%s AND d.deleted_at IS NULL AND v.sha256=%s
+        ORDER BY (v.scan_status='clean') DESC,d.created_at,d.id LIMIT 1""", (cid, digest)).fetchone()
+
+
+@router.post("/vault/import-profile/{digest}", status_code=201)
+def import_profile_document(digest: str, company=Depends(access)):
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise HTTPException(404, "Élément introuvable.")
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        profile = one(conn, """SELECT filename,pdf,document_type,issued_on,expires_on
+            FROM public.company_documents WHERE company_id=%s AND sha256=%s FOR SHARE""", (cid, digest))
+        existing = existing_vault_document(conn, cid, digest)
+        if existing:
+            return {**existing, "already_present": True}
+        content = bytes(profile["pdf"])
+        filename, media_type, verified_digest, state = intake(profile["filename"], content)
+        if verified_digest != digest:
+            raise HTTPException(409, "Le contenu ne correspond pas à la pièce du profil.")
+        meta = VaultDocumentFields(document_type=profile["document_type"] or "other", title=filename,
+                                   issue_date=profile["issued_on"], expiry_date=profile["expires_on"])
+        version = save_upload(conn, cid, meta, filename, media_type, digest, state, content, encrypt_key())
+        audit(conn, cid, "import_profile_document", version["id"])
+        return version
 
 
 def save_upload(conn, cid, body, filename, media_type, digest, state, content, key):

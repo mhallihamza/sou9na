@@ -187,6 +187,7 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vaul
   const [editing,setEditing]=useState<VaultDoc|null>(null);
   const [history, setHistory] = useState<{ id: string; version: number; filename: string; scan_status: string }[]>([]);
   const [uploadReview,setUploadReview]=useState<ReviewResult|null>(null);
+  const [duplicate,setDuplicate]=useState(false);
   const statuses: Record<string, string> = {
     valid: t("✓ Valide", "✓ صالحة"), expiring: t("! Expire bientôt", "! تنتهي قريبًا"), expired: t("× Expiré", "× منتهية"),
     unknown: t("? Validité inconnue", "? الصلاحية غير محددة"), quarantined: t("! En quarantaine", "! في الحجر"),
@@ -199,21 +200,22 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vaul
       <p className={flow.hint}>{t("Après l’ajout, revenez à la liste des pièces pour associer ce fichier à son exigence.", "بعد الرفع، ارجع إلى قائمة الوثائق واربط الملف بالبند المناسب.")}</p>
       <Form submit={busy} submitText={t("Déposer la pièce", "إيداع الوثيقة")} onSubmit={form => run(async () => {
         if (!file || file.size > 6 * 1024 * 1024) throw new Error(t("Choisissez un fichier de 6 Mio maximum.", "اختر ملفًا لا يتجاوز 6 ميبيبايت."));
-        const uploaded=await preparation<{review?:ReviewResult}>("/vault", "POST", {
-          document_type: flat(form,"document_type"), title: flat(form,"title"), issuer: flat(form,"issuer"),
-          issue_date: flat(form,"issue_date"), expiry_date: optional(form,"expiry_date"), notes: optional(form,"notes"),
+        const uploaded=await preparation<{review?:ReviewResult;already_present?:boolean}>("/vault", "POST", {
+          document_type: flat(form,"document_type"), title: flat(form,"title"), issuer: optional(form,"issuer"),
+          issue_date: optional(form,"issue_date"), expiry_date: optional(form,"expiry_date"), notes: optional(form,"notes"),
           expiry_not_applicable: form.has("no_expiry"), document_id: replacement?.id ?? null,
           filename:file.name, content_base64:await encode(file),
         });
         setUploadReview(uploaded.review ?? null);
+        setDuplicate(uploaded.already_present===true);
         setFile(null); setReplacement(null);
       })}>
-        <label className="block space-y-1 text-xs font-bold">{t("Type", "النوع")}<select key={replacement?.id ?? "new"} name="document_type" className={fieldClass} defaultValue={replacement?.document_type ?? requestedType}>
+        <label className="block space-y-1 text-xs font-bold">{t("Type", "النوع")}<select key={replacement?.id ?? requestedType ?? "new"} name="document_type" className={fieldClass} defaultValue={replacement?.document_type ?? requestedType} required>
           {data.types.map(item=><option key={item.code} value={item.code}>{t(item.label_fr,item.label_ar)}</option>)}
         </select></label>
         <Field key={replacement?.id ?? "new"} label={t("Intitulé", "العنوان")} name="title" value={replacement?.title} required/>
-        <Field label={t("Émetteur", "الجهة المصدرة")} name="issuer" required/>
-        <Field label={t("Date d’émission", "تاريخ الإصدار")} name="issue_date" type="date" required/>
+        <Field label={t("Émetteur (facultatif)", "الجهة المصدرة (اختياري)")} name="issuer"/>
+        <Field label={t("Date d’émission (facultative)", "تاريخ الإصدار (اختياري)")} name="issue_date" type="date"/>
         <Field label={t("Date d’expiration", "تاريخ الانتهاء")} name="expiry_date" type="date"/>
         <label className="flex min-h-11 items-center gap-2 text-sm"><input name="no_expiry" type="checkbox"/>{t("Le document indique une validité sans échéance","تؤكد الوثيقة أن صلاحيتها بلا أجل")}</label>
         <details className={flow.disclosure+" sm:col-span-2"}><summary>{t("Ajouter une note (facultatif)","إضافة ملاحظة (اختياري)")}</summary>
@@ -229,6 +231,7 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType }: { data: Vaul
         </div>
       </Form>
       {uploadReview&&<ReviewFindings result={uploadReview} t={t}/>}
+      {duplicate&&<p role="status" className={flow.hint}>{t("Ce fichier est déjà dans le coffre-fort.","هذا الملف موجود بالفعل في الخزنة.")}</p>}
       {replacement && <button className={linkClass} onClick={()=>setReplacement(null)}>{t("Annuler la nouvelle version","إلغاء الإصدار الجديد")}</button>}
     </section>
     <section className={panel}>
@@ -877,11 +880,11 @@ export default function PreparationPage() {
 function PreparationRoute() {
   const query = useSearchParams();
   const reference = query.get("reference") ?? "";
-  return <PreparationWorkspace key={reference} reference={reference} requestedView={query.get("view")} requestedLot={query.get("lot") ?? ""} requestedSection={query.get("section")}/>;
+  return <PreparationWorkspace key={reference} reference={reference} requestedView={query.get("view")} requestedLot={query.get("lot") ?? ""} requestedSection={query.get("section")} requestedType={query.get("type")}/>;
 }
 
-function PreparationWorkspace({reference, requestedView, requestedLot, requestedSection}: {
-  reference: string; requestedView: string | null; requestedLot: string; requestedSection: string | null;
+function PreparationWorkspace({reference, requestedView, requestedLot, requestedSection, requestedType}: {
+  reference: string; requestedView: string | null; requestedLot: string; requestedSection: string | null; requestedType: string | null;
 }) {
   const [lang,setLang]=useState<Lang>("fr");
   const [company,setCompany]=useState(false);
@@ -1095,7 +1098,11 @@ function PreparationWorkspace({reference, requestedView, requestedLot, requested
       {notice&&<p className="text-sm text-greenbrand" role="status">{notice}</p>}
       {available===null&&<p className={panel} role="status">{t("Chargement…","جارٍ التحميل…")}</p>}
       {available===false&&<p className={panel}>{t("Assistant indisponible pour cette session.","المساعد غير متاح في هذه الجلسة.")}</p>}
-      {available&&view==="vault"&&<VaultView data={vault} t={t} lang={lang} ai={documentAi} run={run} busy={busy}/>}
+      {available&&view==="vault"&&<>
+        <Link className={linkClass+" w-fit"} href="/dashboard?section=profile#company-evidence">{t("Voir dans le profil entreprise","عرض الوثائق في ملف الشركة")}</Link>
+        <VaultView data={vault} t={t} lang={lang} ai={documentAi} run={run} busy={busy}
+          requestedType={requestedType && vault.types.some(type=>type.code===requestedType) ? requestedType : undefined}/>
+      </>}
       {available&&view==="suppliers"&&<SuppliersView suppliers={suppliers} t={t} run={run} busy={busy}/>}
       {available&&view==="alerts"&&<AlertsView list={notifications} prefs={prefs} t={t} run={run} busy={busy}/>}
       {available&&view==="room"&&!reference&&<section className={panel}>

@@ -44,7 +44,7 @@ def extract_with_pymupdf(data: bytes) -> tuple[str, int]:
     return text, len(pages)
 
 
-def extract_with_ocr(data: bytes) -> tuple[str, int]:
+def extract_with_ocr(data: bytes, page_numbers: set[int] | None = None) -> tuple[str, int]:
     # Fallback OCR pour pages scannées. Requiert pytesseract + pdf2image +
     # binaire tesseract installé. Lève ImportError si absent.
     import pymupdf
@@ -60,12 +60,57 @@ def extract_with_ocr(data: bytes) -> tuple[str, int]:
     with tempfile.TemporaryDirectory(prefix="sou9na-ocr-") as folder:
         with pymupdf.open(stream=data, filetype="pdf") as doc:
             for index, page in enumerate(doc, 1):
+                if page_numbers is not None and index not in page_numbers:
+                    continue
                 pix = page.get_pixmap(dpi=dpi)
                 image_path = os.path.join(folder, f"page-{index}.png")
                 pix.save(image_path)
-                text = pytesseract.image_to_string(image_path, lang="fra", timeout=60)
+                if page_numbers is None:
+                    text = pytesseract.image_to_string(image_path, lang="fra", timeout=60)
+                else:
+                    # Preserve visible column gaps on mixed PDFs, especially price schedules.
+                    text = pytesseract.image_to_string(image_path, lang="fra", timeout=20,
+                                                       config="--psm 6 -c preserve_interword_spaces=1")
+                    text = "\n".join(re.sub(r" {3,}", "\t", line.strip()) for line in text.splitlines())
                 pages.append(f"----- PAGE {index} -----\n" + (text or ""))
     return "\n\n".join(pages), len(pages)
+
+
+_PAGE_BLOCK = re.compile(r"(?m)^----- PAGE (\d+) -----[^\S\n]*\n")
+_PRICE_PAGE = re.compile(r"bordereau\s+des\s+prix|d[ée]tail\s+estimatif|\bquantit[ée]s?\b", re.I)
+
+
+def _page_blocks(text: str) -> dict[int, str]:
+    parts = _PAGE_BLOCK.split(text)
+    return {int(number): body.strip() for number, body in zip(parts[1::2], parts[2::2])}
+
+
+def supplement_scanned_pages(data: bytes, text: str) -> str:
+    """Recover image-heavy pages skipped by the document-wide text threshold."""
+    import pymupdf
+
+    pages = _page_blocks(text)
+    candidates = []
+    with pymupdf.open(stream=data, filetype="pdf") as pdf:
+        for number, body in pages.items():
+            if len(body) >= 100 or number > len(pdf):
+                continue
+            page = pdf[number - 1]
+            if not any(
+                pymupdf.Rect(image["bbox"]).intersect(page.rect).get_area() >= 0.12 * page.rect.get_area()
+                for image in page.get_image_info()
+            ):
+                continue
+            important = bool(_PRICE_PAGE.search(body + " " + pages.get(number - 1, "")[-350:]))
+            candidates.append((not important, number))
+    if not candidates:
+        return text
+    selected = {number for _, number in sorted(candidates)[:6]}
+    recovered = _page_blocks(extract_with_ocr(data, selected)[0])
+    improved = {number: body for number, body in recovered.items() if len(body) > len(pages[number])}
+    if not improved:
+        return text
+    return "\n\n".join(f"----- PAGE {number} -----\n{improved.get(number, body)}" for number, body in pages.items())
 
 
 def text_length(text: str) -> int:
@@ -276,7 +321,8 @@ def extract_text(data: bytes) -> dict[str, Any]:
                 extraction = "pypdf"
         except Exception:
             pass
-    if text_length(text) < MIN_TEXT_CHARS and os.environ.get("SOU9NA_OCR", "1").lower() not in ("0", "false", "non", "no"):
+    ocr_enabled = os.environ.get("SOU9NA_OCR", "1").lower() not in ("0", "false", "non", "no")
+    if text_length(text) < MIN_TEXT_CHARS and ocr_enabled:
         # 2) OCR fallback
         try:
             ocr_text, ocr_pages = extract_with_ocr(data)
@@ -290,6 +336,13 @@ def extract_text(data: bytes) -> dict[str, Any]:
             # valide d'une erreur de lecture du PDF lui-même.
             if pypdf_err:
                 extraction = f"pypdf_error:{pypdf_err[:80]}"
+    elif pages and ocr_enabled:
+        try:
+            augmented = supplement_scanned_pages(data, text)
+            if augmented != text:
+                text, extraction = augmented, f"{extraction}+ocr"
+        except (ImportError, RuntimeError, OSError, ValueError):
+            pass
 
     return {
         "text": text,

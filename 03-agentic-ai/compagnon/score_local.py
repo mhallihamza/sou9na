@@ -316,7 +316,8 @@ def score_lots(tender: dict, company: dict) -> list[dict]:
 def score(tender: dict, company: dict) -> dict | None:
     lots = score_lots(tender, company)
     if len(lots) < 2:
-        evidence = tender.get("_decision_evidence", {}).get(None)
+        evidence_by_lot = tender.get("_decision_evidence", {})
+        evidence = evidence_by_lot.get(None) or next(iter(evidence_by_lot.values()), None)
         return None if is_multi_lot(tender) else _score_single({**tender, "_scope_evidence": evidence}, company)
     candidates = [lot for lot in lots if lot["match_score"] is not None]
     if not candidates:
@@ -372,6 +373,11 @@ def _score_single(tender: dict, company: dict) -> dict | None:
     req = as_list(tender.get("qualifications_exigees")) if evidence is None else evidence["qualification_keys"]
     complete = bool(req) if evidence is None else evidence["qualification_complete"]
     qualifications, qual_status, qual_missing = _qualification_points(company, req, complete)
+    if qual_status == "document_unknown":
+        if (evidence or {}).get("qualification_references"):
+            qual_status = "references_required"
+        elif (evidence or {}).get("qualification_manual"):
+            qual_status = "technical_required"
 
     historique = 5
     for h in as_list(company.get("historique")):
@@ -396,7 +402,11 @@ def _score_single(tender: dict, company: dict) -> dict | None:
         pertes.append(f"caution: {motif} (−{10 - caution_pts})")
     if delai_pts < 10:
         pertes.append(f"delai: durée non établie (−{10 - delai_pts})")
-    if qualifications == 0:
+    if qual_status == "references_required":
+        pertes.append("qualifications: attestations de référence exigées, justificatifs à rapprocher")
+    elif qual_status == "technical_required":
+        pertes.append("qualifications: dossier technique demandé, contrôle des moyens après constitution")
+    elif qualifications == 0:
         pertes.append("qualifications: non renseignées ou manquantes (−15)")
     elif qualifications < 15:
         pertes.append("qualifications: partiellement couvertes (−8)")

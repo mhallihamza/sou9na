@@ -808,20 +808,26 @@ def list_profile_documents(response: Response,
 @app.post("/api/profile/documents", status_code=201)
 def upload_profile_document(body: CompanyDocumentUpload, response: Response,
                             company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    from bidprep_api import existing_vault_document, lock_company, tenant
+
     _validate_company_document_dates(body)
     digest, filename, pdf = _decode_company_pdf(body)
-    rows = db.query(
-        f"""INSERT INTO public.company_documents
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        if (conn.execute("SELECT to_regclass('bidprep.document_versions') AS table_name").fetchone()["table_name"]
+                and existing_vault_document(conn, cid, digest)):
+            raise HTTPException(409, "Ce fichier figure déjà dans votre coffre-fort et apparaît dans le profil.")
+        saved = conn.execute(f"""INSERT INTO public.company_documents
                 (company_id, sha256, filename, pdf, document_type, issued_on, expires_on)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (company_id, sha256) DO NOTHING
             RETURNING {COMPANY_DOCUMENT_FIELDS}""",
-        (str(company["id"]), digest, filename, pdf, body.document_type, body.issued_on, body.expires_on),
-    )
-    if not rows:
+            (cid, digest, filename, pdf, body.document_type, body.issued_on, body.expires_on)).fetchone()
+    if not saved:
         raise HTTPException(409, "Ce PDF est déjà déposé. Modifiez sa catégorie ou ses dates dans la liste.")
     response.headers.update(COMPANY_DOCUMENT_HEADERS)
-    return rows[0]
+    return saved
 
 
 @app.patch("/api/profile/documents/{digest}")

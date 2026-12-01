@@ -17,6 +17,7 @@ import { loginHref } from "@/lib/session-destination";
 import PenaltySummary, { isDelayPenalty } from "@/components/penalty-summary";
 import SourceReference from "@/components/source-reference";
 import OpportunityLots from "@/components/opportunity-lots";
+import SubmissionPlan, { hasSubmissionPlan } from "@/components/submission-plan";
 import type { Lang, OpportunityAction, OpportunityDetail } from "@/lib/types";
 
 const T: Record<Lang, Record<string, string>> = {
@@ -294,6 +295,7 @@ export default function OfferDetail({ reference }: { reference: string }) {
   const actions = a.actions || [];
   const decisions = actions.filter(item => item.status === "decision" && (!o.multi_lot || item.lot == null || item.lot === o.best_lot));
   const requirements = actions.filter(item => item.status === "document");
+  const showSubmission = hasSubmissionPlan(o, actions);
   async function saveDecisionNote() {
     if (draftNote === null || saving) return;
     const note = draftNote.trim();
@@ -310,6 +312,7 @@ export default function OfferDetail({ reference }: { reference: string }) {
   }
   const tabs = [
     ["decision", t("tabDecision")],
+    ...(showSubmission ? [["depot", ar ? "خطوات الإيداع" : "Plan de dépôt"]] : []),
     ["analyse", t("tabAnalysis")],
     ...(o.multi_lot ? [["lots", t("tabLots")]] : []),
     ["exigences", t("tabRequirements")],
@@ -353,6 +356,7 @@ export default function OfferDetail({ reference }: { reference: string }) {
               <ReviewPlan detail={detail} lang={lang} overview/>
             </section>
           </div>
+          {showSubmission && <SubmissionPlan key={o.id} offer={o} actions={actions} lang={lang}/>}
           <OfferOverview offer={o} actions={actions} lang={lang}/>
           {o.official_title && o.card_title && o.official_title !== o.card_title && <details className={styles.officialTitle}>
             <summary>{ar ? "عنوان الإعلان الرسمي" : "Intitulé de l’avis officiel"}</summary>

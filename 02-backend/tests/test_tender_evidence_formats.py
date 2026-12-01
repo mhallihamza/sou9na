@@ -97,6 +97,50 @@ Ne sont acceptées que les attestations dont le montant est supérieur ou égal 
     item = next(item for item in actions if item.get("category") == "technical_references")
     assert item["lot"] == 2 and item["source"]["pages"] == "5"
     assert "au moins 2 attestations" in item["action"] and "50 %" in item["action"]
+    assert item["reference_requirement"]["minimum_count"] == 2
+    assert item["reference_requirement"]["estimate_percent"] == 50
     evidence = decision_evidence(offer, docs)
     assert not evidence[1]["qualification_references"]
     assert evidence[2]["qualification_references"] and not evidence[2]["qualification_complete"]
+
+
+def test_submission_distinguishes_electronic_offer_and_physical_catalogues():
+    offer = {"source_ref": "65IUH2C/2026", "deadline": "2026-12-03", "opportunity_type": "appel_offres"}
+    rc = {"filename": "RC.pdf", "extracted_text": """----- PAGE 5 -----
+Article 7 : Dépôt des plis des concurrents
+Les concurrents doivent obligatoirement procéder au dépôt des plis par voie électronique.
+Le dépôt requiert un certificat de signature électronique et donne lieu à un accusé de réception électronique.
+----- PAGE 6 -----
+Article 11 : Dépôt et examen de la documentation technique
+Les concurrents présentent une documentation technique pour chacun des articles.
+Elle est présentée dans une enveloppe fermée et cachetée.
+Au bureau du maître d’ouvrage, contre délivrance d’un accusé de réception, au plus tard le jour ouvrable précédant l’ouverture des plis.
+La remettre, séance tenante, au président de la commission."""}
+    notice = {"filename": "AVIS FR.pdf", "extracted_text": """----- PAGE 1 -----
+Le 03/12/2026 à 10h00min, il sera procédé à l’ouverture des plis.
+Les concurrents peuvent déposer la documentation technique soit :
+Au bureau du service financier (sis à 19, rue Tarik Ibnou Ziad, Casablanca) contre accusé de réception."""}
+    actions = build_requirements(offer, [rc, notice])
+    by_category = {item.get("category"): item for item in actions}
+    electronic = by_category["electronic_submission"]
+    assert electronic["electronic_submission"] == {"signature": True, "receipt": True}
+    assert electronic["source"]["pages"] == "5"
+    physical = by_category["technical_delivery"]
+    assert all(physical["technical_delivery"][field] for field in (
+        "office", "at_opening", "sealed", "per_article", "office_receipt", "prior_working_day",
+    ))
+    assert physical["source"]["article"] == "Article 11"
+    locator = by_category["technical_delivery_notice"]
+    assert locator["delivery_notice"]["planning_date"] == "2026-12-02"
+    assert "19, rue Tarik Ibnou Ziad" in locator["delivery_notice"]["office_address"]
+    assert build_requirements({**offer, "deadline": "2026-12-04"}, [notice])[0]["delivery_notice"].get("planning_date") is None
+
+
+def test_electronic_attachment_clause_does_not_create_a_physical_step():
+    offer = {"source_ref": "10/2026", "opportunity_type": "appel_offres"}
+    rc = {"filename": "RC.pdf", "extracted_text": """----- PAGE 3 -----
+Article 11 : Présentation de la documentation technique
+Les candidats joignent les fiches techniques à leur offre électronique."""}
+    actions = build_requirements(offer, [rc])
+    assert any(item["title"] == "Documentation technique par article" for item in actions)
+    assert not any(item.get("technical_delivery") for item in actions)

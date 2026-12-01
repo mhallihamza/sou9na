@@ -8,6 +8,8 @@ from itertools import takewhile
 from pathlib import PurePosixPath
 from unicodedata import normalize
 
+from submission_evidence import electronic_submission, notice_delivery, technical_delivery
+
 
 def folded(text):
     return normalize("NFKD", text.casefold().replace("’", "'")).encode("ascii", "ignore").decode()
@@ -189,6 +191,13 @@ def _technical_actions(offer, doc, article, lines, lot):
                     f"Réunir au moins {count} attestations. Le RC exige que chacune atteigne {percent} % de l’estimation.",
                     doc, article, lines),
             "category": "technical_references", "lot": lot,
+            "reference_requirement": {
+                "minimum_count": int(count), "estimate_percent": int(percent),
+                "public_issuer": bool(re.search(r"(?:maitres? d'ouvrages?|organismes?|administrations?) publics?", text)),
+                "details_required": all(part in text for part in (
+                    "nature des prestations", "montant", "annee de realisation", "qualite du signataire", "appreciation",
+                )),
+            },
         }
 
 
@@ -351,12 +360,27 @@ def build_requirements(offer, documents, *, qualifications=None):
         name = doc.get("filename") or ""
         if doc.get("doc_type") == "ADDITIF" or re.search(r"additif|rectificatif", name, re.I):
             body = folded(doc.get("extracted_text") or "")
-            if not body or re.search(r"qualific|capacites|dossier (?:administratif|technique)|piece|lot|quantite", body):
+            if not body or re.search(r"qualific|capacites|dossier (?:administratif|technique)|piece|lot|quantite|depot|remise|ouverture|seance|delai|documentation technique", body):
                 reason = ("Le texte de ce rectificatif n’est pas lisible dans l’archive." if not body else
                           "Le rectificatif peut modifier les exigences ou les lots. Les passages remplacés ne sont pas tous rattachés aux articles d’origine.")
                 pending.append(_item(offer, f"Portée du rectificatif · {name}", reason, doc, status="verify"))
             continue
         lines = list(_lines(doc))
+        if re.match(r"avis(?:\b|_)", PurePosixPath(name.replace("\\", "/")).name, re.I) or doc.get("doc_type") == "AVIS":
+            by_page = defaultdict(list)
+            for line in lines:
+                by_page[line[0]].append(line)
+            for page_lines in by_page.values():
+                notice = _text(page_lines)
+                if delivery := notice_delivery(notice, folded, offer.get("deadline")):
+                    actions.append({**_item(offer, "Lieu de remise de la documentation technique", notice,
+                                            doc, lines=page_lines, status="published"),
+                                    "category": "technical_delivery_notice", "delivery_notice": delivery,
+                                    "technical_delivery": delivery.pop("modes", None)})
+                if electronic := electronic_submission(folded(notice)):
+                    actions.append({**_item(offer, "Dépôt électronique des offres", notice,
+                                            doc, lines=page_lines, status="published"),
+                                    "category": "electronic_submission", "electronic_submission": electronic})
         file_scope = _LOT_FILE.search(name)
         file_lot = int(file_scope[1]) if file_scope else None
         only_lot = not offer.get("multi_lot") and len(offer.get("lots") or ()) <= 1
@@ -379,6 +403,13 @@ def build_requirements(offer, documents, *, qualifications=None):
             key = folded(clause.heading)
             source = (doc, clause.article)
             groups = []
+            if re.search(r"(?:depot|remise) des (?:plis|offres)", key):
+                body = _text(clause.lines)
+                if electronic := electronic_submission(folded(body)):
+                    actions.append({**_item(offer, "Dépôt électronique des offres", body, *source,
+                                            clause.lines, status="published"),
+                                    "category": "electronic_submission", "lot": file_lot,
+                                    "electronic_submission": electronic})
             if _ELIGIBILITY.search(key) and clause.lines:
                 groups = [(f"Qualifications et conditions · {clause.heading}", clause.lines)]
                 found.add("qualifications")
@@ -446,6 +477,8 @@ def build_requirements(offer, documents, *, qualifications=None):
                         action.update(category="eligibility", lot=file_lot)
                     if _SUBMISSION.search(key):
                         action.update(category="submission", lot=file_lot)
+                    if _TECH_DOCUMENTATION.search(key) and (delivery := technical_delivery(folded(text))):
+                        action.update(category="technical_delivery", lot=file_lot, technical_delivery=delivery)
                     actions.append(action)
 
     scope = {lot["number"] for lot in offer.get("lots", [])} | lot_rows.keys() | alternatives.keys() | unresolved_rows.keys()
@@ -485,7 +518,8 @@ def build_requirements(offer, documents, *, qualifications=None):
             suffix = f" · p. {page}" if page is not None and len(by_page) > 1 else (f" · partie {index}" if len(by_page) > 1 else "")
             actions.append({**_item(offer, f"Lot {lot} · articles et quantités{suffix}", " • ".join(items),
                                     {"filename": filename}, article, [(page, "")]),
-                            "category": "quantities", "lot": lot if offer.get("lots") else None})
+                            "category": "quantities", "lot": lot if offer.get("lots") else None,
+                            "article_count": len(items) if not missing and not conflicts[lot] else None})
     if offer["opportunity_type"] != "bon_commande":
         for category, title in (("qualifications", "Qualifications non établies"), ("documents", "Pièces à remettre non établies")):
             if category not in found and not (category == "qualifications" and any(

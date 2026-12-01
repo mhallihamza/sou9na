@@ -31,18 +31,6 @@ const SECTOR_GROUPS = {
   technique: { fr: "Technique", ar: "التقنيات" },
 };
 
-function encodePdf(file: File): Promise<{ filename: string; content_base64: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve({
-      filename: file.name,
-      content_base64: String(reader.result).split(",", 2)[1],
-    });
-    reader.readAsDataURL(file);
-  });
-}
-
 const T: Record<"fr" | "ar", Record<string, string>> = {
   fr: {
     title: "Bienvenue sur Sou9na",
@@ -113,7 +101,6 @@ function OnboardingInner() {
   const [budgetMax, setBudgetMax] = useState("");
   const [maxGuarantee, setMaxGuarantee] = useState("");
   const [certs, setCerts] = useState("");
-  const [pdfs, setPdfs] = useState<File[]>([]);
   const [qualif, setQualif] = useState("");
   const [expYears, setExpYears] = useState("");
   const [size, setSize] = useState("pme");
@@ -177,16 +164,8 @@ function OnboardingInner() {
     setError("");
     if (password.length < 8) { setError(t("pwdShort")); return; }
     if (password !== confirm) { setError(t("pwdMismatch")); return; }
-    if (pdfs.length > 3 || pdfs.some(file =>
-      !file.name.toLowerCase().endsWith(".pdf") || file.size > 2_097_152
-    )) {
-      setError(lang === "ar" ? "أضف حتى 3 ملفات PDF، بحجم 2 ميغابايت لكل ملف."
-        : "Ajoutez jusqu’à 3 PDF de 2 Mio chacun.");
-      return;
-    }
     setBusy(true);
     try {
-      const companyDocuments = await Promise.all(pdfs.map(encodePdf));
       const r = await fetch(`${API_URL}/onboarding/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -197,7 +176,6 @@ function OnboardingInner() {
           budget_max: budgetMax ? Number(budgetMax) : null,
           max_guarantee: maxGuarantee === "" ? null : Number(maxGuarantee),
           certifications: certs.split(",").map((x) => x.trim()).filter(Boolean),
-          company_documents: companyDocuments,
           qualification: qualif || null,
           experience_years: expYears ? parseInt(expYears, 10) : null,
         }),
@@ -398,15 +376,9 @@ function OnboardingInner() {
                     <input value={certs} onChange={(e) => setCerts(e.target.value)} placeholder="ISO 9001, ISO 14001"
                            className="mt-1 w-full bg-paper/40 border border-line rounded-lg px-3 py-2.5 text-xs text-ink" />
                   </label>
-                  <label className="block text-xs font-bold text-ink sm:col-span-2">
-                    {lang === "ar" ? "شهادات ووثائق الشركة (اختياري)" : "Certificats et justificatifs (facultatif)"}
-                    <span className="block mt-1 text-muted font-normal">
-                      {lang === "ar" ? "حتى 3 ملفات PDF، 2 ميغابايت لكل ملف." : "Jusqu’à 3 PDF de 2 Mio chacun."}
-                    </span>
-                    <input type="file" accept=".pdf,application/pdf" multiple
-                           onChange={(e) => setPdfs(Array.from(e.target.files ?? []))}
-                           className="mt-1 block w-full text-xs text-ink" />
-                  </label>
+                  <p className="text-xs text-muted sm:col-span-2">{lang === "ar"
+                    ? "بعد فتح حسابك، يمكنك رفع الشهادات والوثائق من الخزنة."
+                    : "Après l’ouverture de votre compte, déposez vos certificats et justificatifs dans le coffre-fort."}</p>
                   <label className="block text-xs font-bold text-ink">
                     {lang === "ar" ? "التصنيف" : "Qualification / classement"}
                     <input value={qualif} onChange={(e) => setQualif(e.target.value)} placeholder="Classe II — Travaux publics"

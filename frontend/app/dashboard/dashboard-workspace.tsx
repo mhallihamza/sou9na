@@ -462,13 +462,13 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   }, []);
 
   useEffect(() => {
-    if (!companyId) return;
+    if (getAuth()?.role !== "entreprise") return;
     let current = true;
     void preparation<{ enabled: boolean }>("/capabilities").then(result => {
       if (current) setPreparationEnabled(result.enabled);
     }).catch(() => {});
     return () => { current = false; };
-  }, [companyId]);
+  }, []);
 
   useEffect(() => setVisibleCount(PAGE_SIZE), [kw, sector, city, verdict, otype, sort, weekOnly]);
 
@@ -1099,7 +1099,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           </div>
         </form>
       </div>
-      {profile && <CompanyEvidence lang={lang} />}
+      {profile && <CompanyEvidence lang={lang} vaultEnabled={preparationEnabled} />}
     </section>
   );
 

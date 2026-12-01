@@ -67,6 +67,7 @@ def connect():
                     timeout=30.0,
                     kwargs={"row_factory": dict_row, "prepare_threshold": None},
                     open=True,
+                    check=ConnectionPool.check_connection,
                 )
     return _PooledConnection(_POOL.getconn())
 

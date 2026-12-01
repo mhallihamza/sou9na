@@ -133,6 +133,24 @@ export type OpportunityAction = {
   title: string;
   action: string;
   excerpt?: string;
+  article_count?: number | null;
+  reference_requirement?: {
+    minimum_count: number;
+    estimate_percent: number;
+    public_issuer: boolean;
+    details_required: boolean;
+  };
+  technical_delivery?: {
+    office: boolean;
+    at_opening: boolean;
+    sealed: boolean;
+    per_article: boolean;
+    marking_details: boolean;
+    office_receipt: boolean;
+    prior_working_day: boolean;
+  } | null;
+  delivery_notice?: { office_address?: string; planning_date?: string };
+  electronic_submission?: { signature: boolean; receipt: boolean };
   penalty?: {
     daily_rate: number | null;
     daily_unit: "‰" | "%" | null;

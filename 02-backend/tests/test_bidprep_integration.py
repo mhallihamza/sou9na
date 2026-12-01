@@ -1,5 +1,6 @@
 """Run against an explicitly provisioned disposable PostgreSQL database."""
 import base64
+from hashlib import sha256
 from datetime import datetime, timedelta
 from io import BytesIO
 import os
@@ -37,6 +38,9 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
              montant_mad numeric,lot_details jsonb NOT NULL DEFAULT '[]');
            CREATE TABLE public.favoris(company_id text, reference text);
            CREATE TABLE public.tender_documents(reference text, filename text);
+           CREATE TABLE public.company_documents(company_id uuid NOT NULL, sha256 text NOT NULL, filename text NOT NULL,
+             pdf bytea NOT NULL, document_type text, issued_on date, expires_on date,
+             uploaded_at timestamptz DEFAULT now(), PRIMARY KEY (company_id,sha256));
         """)
         migration=Path(__file__).resolve().parents[1]/"migrations"/"029_bid_preparation.sql"
         conn.execute(migration.read_text(encoding="utf8"))
@@ -81,6 +85,10 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
               "expiry_date":(day+timedelta(days=14)).isoformat(),"filename":"faux.pdf",
               "content_base64":base64.b64encode(b"%PDF-1.4\nSynthetic fixture").decode()}
         doc=check("POST","/vault",json=body).json()
+        duplicate=check("POST","/vault",json={**body,"filename":"autre-nom.pdf"}).json()
+        assert duplicate["id"]==doc["id"] and duplicate["already_present"]
+        profile_upload={"document_type":"reference","filename":"profil.pdf","content_base64":body["content_base64"]}
+        assert cli.post("/api/profile/documents",headers=ha,json=profile_upload).status_code==409
         metadata_url=f"/vault/{doc['document_id']}"
         metadata={"version_id":doc["id"],"title":"Note de test renommée"}
         assert send("PATCH",metadata_url,hb,json=metadata).status_code==404
@@ -103,6 +111,16 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert check("GET",document_route,{**ha,"X-Vault-Ticket":ticket}).content.startswith(b"%PDF")
         objects=list(tmp_path.rglob("*.pgp"))
         assert len(objects)==1 and b"%PDF" not in objects[0].read_bytes()
+        legacy_pdf=b"%PDF-1.4\nLegacy profile fixture"
+        legacy_hash=sha256(legacy_pdf).hexdigest()
+        conn.execute("""INSERT INTO public.company_documents (company_id,sha256,filename,pdf,document_type,issued_on,expires_on)
+                        VALUES (%s,%s,'historique.pdf',%s,'reference',%s,%s)""",(a,legacy_hash,legacy_pdf,day,due))
+        import_url=f"/vault/import-profile/{legacy_hash}"
+        assert send("POST",import_url,hb).status_code==404
+        imported_profile=check("POST",import_url).json()
+        assert check("POST",import_url).json()=={**imported_profile,"already_present":True}
+        visible=next(item for item in check("GET","/vault").json()["documents"] if item["sha256"]==legacy_hash)
+        assert (visible["version_id"],visible["issue_date"],visible["expiry_date"])==(imported_profile["id"],day.isoformat(),due)
         check("POST","/vault",json={**body,"document_id":doc["document_id"]})
         assert send("PATCH",metadata_url,json=metadata).status_code==409
         assert send("POST","/vault",hb,json={**body,"document_id":doc["document_id"]}).status_code==404

@@ -128,6 +128,8 @@ def evaluate(tender, entreprise, sc, preuve, selected_lot=None):
     first_source = next(iter(qual.get("sources", [])), {}).get("source", {})
     locator = ", ".join(filter(None, (first_source.get("filename"), first_source.get("article"))))
     qual_reason = {
+        "technical_required": "Le dossier technique exige une note sur les moyens humains et techniques à mobiliser.",
+        "references_required": "Le règlement fixe des conditions pour les attestations de prestations similaires. Rassemblez les preuves chiffrées avant de déposer.",
         "document_unknown": (f"Qualifications à confirmer : {locator} ne suffit pas à établir des critères comparables au profil."
                              if locator else "Les pièces extraites ne permettent pas d’établir les qualifications exigées."),
         "profile_unknown": f"Qualifications à renseigner dans le profil : {', '.join(manquantes)}.",
