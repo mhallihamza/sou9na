@@ -15,7 +15,7 @@ compose() {
   shift
   (
     cd "$directory"
-    timeout --kill-after=15s 5m podman compose --env-file "$root/config/compose.env" -p sou9na -f compose.yml "$@"
+    timeout --kill-after=15s 5m podman compose --env-file "$root/config/compose.env" -p sou9na -f compose.yml "$@" 9>&-
   )
 }
 
