@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 
 from inspecteur import config, cps_collect, cps_download, cps_extract, db, storage
 
+FUTURE_DEADLINE = (date.today() + timedelta(days=30)).isoformat()
 CANDIDATES = [
     {"reference": "REF-1", "source_url": "https://portail.ma/avis/1",
      "secteur": "construction", "region": "Casablanca", "montant_mad": 1_500_000,
-     "date_remise": "2026-12-01", "statut": "ouvert"},
+     "date_remise": FUTURE_DEADLINE, "statut": "ouvert"},
     {"reference": "REF-2", "source_url": "https://portail.ma/avis/2",
      "secteur": "informatique", "region": "Casablanca", "montant_mad": 800_000,
-     "date_remise": "2026-12-02", "statut": "ouvert"},
+     "date_remise": FUTURE_DEADLINE, "statut": "ouvert"},
     {"reference": "REF-3", "source_url": "https://portail.ma/avis/3",
      "secteur": "construction", "region": "Casablanca", "montant_mad": 900_000,
      "date_remise": "2026-10-01", "statut": "clos"},

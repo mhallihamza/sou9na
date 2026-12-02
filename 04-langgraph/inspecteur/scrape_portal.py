@@ -64,7 +64,7 @@ STATE_FILE = STATE_DIR / "scrape_state.json"
 
 sys.path.insert(0, str(ROOT / "02-backend"))
 _env = ROOT / "02-backend" / ".env"
-for _line in _env.read_text(encoding="utf-8-sig").splitlines():
+for _line in (_env.read_text(encoding="utf-8-sig").splitlines() if _env.is_file() else ()):
     _line = _line.strip()
     if _line and not _line.startswith("#") and "=" in _line:
         _k, _v = _line.split("=", 1)

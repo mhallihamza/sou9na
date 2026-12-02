@@ -37,7 +37,7 @@ def test_mixed_pdf_ocr_preserves_native_page(tmp_path, monkeypatch):
 def test_fixture_et_extraction(monkeypatch):
     assert FIXTURE.exists()
     info = cps_extract.extract_text(FIXTURE.read_bytes())
-    assert info["extraction"] in {"pymupdf", "pypdf"}
+    assert info["extraction"] == "pymupdf"
     assert info["pages"] == 1
     assert info["char_count"] >= 100
     assert len(info["sha256"]) == 64

@@ -30,7 +30,7 @@ from inspecteur.tender_lots import extract_lots, is_multi_lot, repair_stored_gua
 from lot_finance import guarantee_financial_status, lot_financial_status  # noqa: E402
 from opportunity_requirements import decision_evidence, folded  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
-for _l in (_env.read_text(encoding="utf-8").splitlines() if _env.exists() else []):
+for _l in (_env.read_text(encoding="utf-8").splitlines() if _env.is_file() else ()):
     _l = _l.strip()
     if _l and not _l.startswith("#") and "=" in _l:
         k, v = _l.split("=", 1)
