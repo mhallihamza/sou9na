@@ -68,5 +68,3 @@ cron_docs_status.json
 /tenders-*.json
 /tenders_scraped*.json
 /selected-refs.txt
-/docker-compose.yml
-/.dockerignore

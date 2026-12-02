@@ -1,0 +1,206 @@
+# SOU9NA — déploiement production auto (une seule commande)
+#   docker compose up -d --build
+#
+# Cron, worker et API démarrent ensemble. Aucun restart manuel d'agent.
+# Les secrets restent dans 02-backend/.env et 04-langgraph/regisseur/.env
+# (non copiés dans l'image, voir .dockerignore).
+
+name: sou9na
+
+x-python-env: &python-env
+  PYTHONPATH: /app:/app/02-backend:/app/04-langgraph:/app/04-langgraph/agents:/app/04-langgraph/inspecteur:/app/04-langgraph/regisseur:/app/03-agentic-ai/compagnon:/app/05-mcp-server/base-donnees:/app/05-mcp-server/canaux
+  MODE_AGENTS: ${MODE_AGENTS:-reel}
+  SOU9NA_AGENTIC_FLOW: "0"
+  SOU9NA_AGENTIC_FIRST: "0"
+  SOU9NA_AGENTIC_TIMEOUT: ${SOU9NA_AGENTIC_TIMEOUT:-900}
+  A2A_TOKEN: ${A2A_TOKEN:-token-mcpv2-sou9na}
+  REGISSEUR_URL: http://regisseur:8100
+  INSPECTEUR_URL: http://inspecteur:8101
+  COMPAGNON_URL: http://compagnon:8102
+  JUGE_URL: http://juge:8103
+  CONCIERGE_URL: http://concierge:8104
+  MCP_BASE_DONNEES_URL: http://mcp-base-donnees:8201/mcp
+  MCP_CANAUX_URL: http://mcp-canaux:8204/mcp
+  CANAUX_MCP_URL: http://mcp-canaux:8204/mcp
+  CANAUX_MCP_API_KEY: ${MCP_API_KEY:-sou9na-mcp-2026}
+  MCP_AUTH_TOKEN: ${MCP_API_KEY:-sou9na-mcp-2026}
+  SOU9NA_API_URL: http://api:8000
+  SOU9NA_CRON_COMPANY: ${SOU9NA_CRON_COMPANY:-all}
+  SOU9NA_COMPANY_STATUSES: ${SOU9NA_COMPANY_STATUSES:-actif,essai}
+  SOU9NA_BATCH_SIZE: ${SOU9NA_BATCH_SIZE:-1000}
+  SOU9NA_STALE_JOB_HOURS: ${SOU9NA_STALE_JOB_HOURS:-2}
+  DOCUMENT_LIMIT: ${DOCUMENT_LIMIT:-40}
+  DOCUMENT_WORKERS: ${DOCUMENT_WORKERS:-8}
+  FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:3000}
+
+services:
+  mcp-base-donnees:
+    build: .
+    working_dir: /app/05-mcp-server/base-donnees
+    command: ["python", "serveur.py"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment:
+      <<: *python-env
+      MCP_TRANSPORT: streamable-http
+      FASTMCP_HOST: 0.0.0.0
+      FASTMCP_PORT: 8201
+    ports: ["8201:8201"]
+    restart: unless-stopped
+
+  mcp-canaux:
+    build: .
+    working_dir: /app/05-mcp-server/canaux
+    command: ["python", "serveur.py"]
+    env_file:
+      - ./02-backend/.env
+    environment:
+      <<: *python-env
+      MCP_TRANSPORT: streamable-http
+      FASTMCP_HOST: 0.0.0.0
+      FASTMCP_PORT: 8204
+    ports: ["8204:8204"]
+    restart: unless-stopped
+
+  inspecteur:
+    build:
+      context: .
+      target: inspecteur
+    working_dir: /app/04-langgraph/agents
+    command: ["uvicorn", "serveur_inspecteur:app", "--host", "0.0.0.0", "--port", "8101"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8101:8101"]
+    depends_on: [mcp-base-donnees]
+    restart: unless-stopped
+
+  compagnon:
+    build: .
+    working_dir: /app/04-langgraph/agents
+    command: ["uvicorn", "serveur_compagnon:app", "--host", "0.0.0.0", "--port", "8102"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8102:8102"]
+    depends_on: [mcp-base-donnees]
+    restart: unless-stopped
+
+  juge:
+    build: .
+    working_dir: /app/04-langgraph/agents
+    command: ["uvicorn", "serveur_juge:app", "--host", "0.0.0.0", "--port", "8103"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8103:8103"]
+    depends_on: [mcp-base-donnees]
+    restart: unless-stopped
+
+  concierge:
+    build: .
+    working_dir: /app/04-langgraph/agents
+    command: ["uvicorn", "serveur_concierge:app", "--host", "0.0.0.0", "--port", "8104"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8104:8104"]
+    restart: unless-stopped
+
+  mcp-portail-marches:
+    build: .
+    working_dir: /app/05-mcp-server/portail-marches
+    command: ["python", "serveur.py"]
+    env_file:
+      - ./02-backend/.env
+    environment:
+      <<: *python-env
+      MCP_TRANSPORT: streamable-http
+      FASTMCP_HOST: 0.0.0.0
+      FASTMCP_PORT: 8202
+    ports: ["8202:8202"]
+    restart: unless-stopped
+
+  mcp-base-connaissances:
+    build: .
+    working_dir: /app/05-mcp-server/base-connaissances
+    command: ["python", "serveur.py"]
+    env_file:
+      - ./02-backend/.env
+    environment:
+      <<: *python-env
+      MCP_TRANSPORT: streamable-http
+      FASTMCP_HOST: 0.0.0.0
+      FASTMCP_PORT: 8203
+    ports: ["8203:8203"]
+    restart: unless-stopped
+
+  regisseur:
+    build: .
+    working_dir: /app/04-langgraph/regisseur
+    command: ["uvicorn", "serveur_http:_app", "--host", "0.0.0.0", "--port", "8100"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8100:8100"]
+    depends_on: [inspecteur, compagnon, juge]
+    restart: unless-stopped
+
+  api:
+    build: .
+    working_dir: /app/02-backend
+    command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    ports: ["8000:8000"]
+    depends_on: [regisseur, mcp-base-donnees, mcp-canaux]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  worker:
+    build: .
+    working_dir: /app/02-backend
+    command: ["python", "daily_worker.py"]
+    env_file:
+      - ./02-backend/.env
+      - ./04-langgraph/regisseur/.env
+    environment: *python-env
+    depends_on: [api, regisseur]
+    restart: unless-stopped
+
+  scheduler:
+    build: .
+    working_dir: /app/02-backend
+    command: ["python", "scheduler.py"]
+    env_file:
+      - ./02-backend/.env
+    environment:
+      <<: *python-env
+      SOU9NA_CRON_TIME: ${SOU9NA_CRON_TIME:-07:35}
+      SOU9NA_CRON_TZ: ${SOU9NA_CRON_TZ:-Africa/Casablanca}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ""
+        NEXT_PUBLIC_COMPANY_ID: ${NEXT_PUBLIC_COMPANY_ID:-EXPLEO-IT-001}
+    ports: ["3000:3000"]
+    depends_on: [api]
+    restart: unless-stopped
