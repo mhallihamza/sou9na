@@ -7,13 +7,22 @@ from inspecteur import cps_extract
 FIXTURE = Path(__file__).parent / "fixtures" / "cps_fixture.pdf"
 
 
-def test_fixture_et_extraction():
+def test_fixture_et_extraction(monkeypatch):
     assert FIXTURE.exists()
     info = cps_extract.extract_text(FIXTURE.read_bytes())
-    assert info["extraction"] == "pypdf"
+    assert info["extraction"] == "pymupdf"
     assert info["pages"] == 1
     assert info["char_count"] >= 100
     assert len(info["sha256"]) == 64
+
+    def missing_pymupdf(_data):
+        raise ImportError("PyMuPDF unavailable")
+
+    monkeypatch.setattr(cps_extract, "extract_with_pymupdf", missing_pymupdf)
+    fallback = cps_extract.extract_text(FIXTURE.read_bytes())
+    assert fallback["extraction"] == "pypdf"
+    assert fallback["pages"] == info["pages"]
+    assert fallback["char_count"] >= 100
 
 
 def test_sections():
