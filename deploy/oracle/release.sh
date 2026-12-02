@@ -4,7 +4,7 @@ set -euo pipefail
 release=$(pwd -P)
 root=$(cd ../.. && pwd -P)
 exec 9>"$root/deploy.lock"
-flock 9
+flock -w 120 9
 
 for env_file in compose backend regisseur; do
   test -r "$root/config/$env_file.env"
@@ -15,7 +15,7 @@ compose() {
   shift
   (
     cd "$directory"
-    podman compose --env-file "$root/config/compose.env" -p sou9na -f compose.yml "$@"
+    timeout --kill-after=15s 5m podman compose --env-file "$root/config/compose.env" -p sou9na -f compose.yml "$@"
   )
 }
 

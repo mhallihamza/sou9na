@@ -29,6 +29,7 @@ jobs:
       - name: Run Python tests and validate deployment files
         run: |
           export PYTHONPATH="$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/02-backend:$GITHUB_WORKSPACE/04-langgraph:$GITHUB_WORKSPACE/04-langgraph/agents:$GITHUB_WORKSPACE/04-langgraph/inspecteur:$GITHUB_WORKSPACE/04-langgraph/regisseur:$GITHUB_WORKSPACE/03-agentic-ai/compagnon:$GITHUB_WORKSPACE/05-mcp-server/base-donnees:$GITHUB_WORKSPACE/05-mcp-server/canaux"
+          python -c 'import scrape_portal'
           touch 02-backend/.env 04-langgraph/regisseur/.env
           for suite in 02-backend 04-langgraph/inspecteur 04-langgraph/juge 04-langgraph/regisseur; do
             echo "Testing $suite"
