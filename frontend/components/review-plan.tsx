@@ -6,17 +6,13 @@ import styles from "./tender-workspace.module.css";
 const copy = {
   fr: {
     risks: "Risques et clauses", checks: "À vérifier avant dépôt", steps: "Plan de préparation",
-    emptyRisks: "Aucun risque documenté dans les passages analysés.",
-    emptyChecks: "Aucune vérification supplémentaire relevée dans l’analyse.",
-    emptySteps: "Consultez les pièces et exigences dans le dossier complet.",
+    emptyPlan: "Les passages analysés ne font ressortir aucun risque ni action spécifique. Consultez les exigences et les pièces du dossier officiel.",
     more: "Afficher les autres éléments", note: "Point issu de l’analyse",
     quantities: "Articles et quantités",
   },
   ar: {
     risks: "المخاطر والبنود", checks: "للتحقق قبل الإيداع", steps: "خطة التحضير",
-    emptyRisks: "لم تُرصد مخاطر موثّقة في المقاطع المحلّلة.",
-    emptyChecks: "لم يرصد التحليل نقاط تحقق إضافية.",
-    emptySteps: "راجع الوثائق والمتطلبات في الملف الكامل.",
+    emptyPlan: "لم تُظهر المقاطع المحلّلة مخاطر أو إجراءات محددة. راجع المتطلبات والوثائق الرسمية.",
     more: "عرض العناصر الأخرى", note: "نقطة من التحليل",
     quantities: "البنود والكميات",
   },
@@ -53,22 +49,23 @@ export default function ReviewPlan({ detail, lang, overview = false }: { detail:
     .filter(point => !covered.has(point))
     .map(point => ({ status: "verify", title: t.note, action: point, source: { reference: detail.opportunity.source_ref } }));
   const groups = [
-    { title: t.risks, items: risks, empty: t.emptyRisks, tone: "risk", icon: "!" },
-    { title: t.checks, items: [...checks, ...points], empty: t.emptyChecks, tone: "check", icon: "?" },
-    { title: t.steps, items: unique.filter(item => item.status === "recommendation"), empty: t.emptySteps, tone: "step", icon: "✓" },
-    ...(quantities.length ? [{ title: t.quantities, items: quantities, empty: "", tone: "quantities", icon: "≡" }] : []),
-  ];
+    { title: t.risks, items: risks, tone: "risk", icon: "!" },
+    { title: t.checks, items: [...checks, ...points], tone: "check", icon: "?" },
+    { title: t.steps, items: unique.filter(item => item.status === "recommendation"), tone: "step", icon: "✓" },
+    { title: t.quantities, items: quantities, tone: "quantities", icon: "≡" },
+  ].filter(group => group.items.length);
   const render = (items: OpportunityAction[]) => items.map((item, index) =>
     <Action key={index} item={item} reference={detail.opportunity.id} lang={lang}
       excerpt={item.excerpt ?? (item.status === "document" ? item.action : citedExcerpt(actions, item.source))}/>);
 
-  return <div className={`review-plan ${styles.plan} ${overview ? styles.planOverview : ""}`}>
-    {groups.map(({ title, items, empty, tone, icon }) => overview && tone === "quantities" ?
+  if (!groups.length) return <section className="plan-panel"><p className="plan-empty">{t.emptyPlan}</p></section>;
+  return <div className={`review-plan ${styles.plan} ${overview && groups.length > 1 ? styles.planOverview : ""}`}>
+    {groups.map(({ title, items, tone, icon }) => overview && tone === "quantities" ?
       <details key={tone} className={`plan-panel ${styles.quantityDetails}`} data-tone={tone}>
         <summary>{title}</summary><ol>{render(items)}</ol>
       </details> : <section key={tone} data-tone={tone} className="plan-panel">
       <header className="plan-heading"><span aria-hidden="true">{icon}</span><h2>{title}</h2><b>{items.length}</b></header>
-      {items.length ? <ol>{render(items.slice(0, 2))}</ol> : <p className="plan-empty">{empty}</p>}
+      <ol>{render(items.slice(0, 2))}</ol>
       {items.length > 2 && <details><summary>{t.more} ({items.length - 2})</summary><ol start={3}>{render(items.slice(2))}</ol></details>}
     </section>)}
   </div>;

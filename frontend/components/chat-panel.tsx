@@ -29,7 +29,7 @@ const SUGGESTIONS: Record<Lang, string[]> = {
 
 const LABELS: Record<Lang, Record<string, string>> = {
   fr: {
-    title: "Concierge Sou9na",
+    title: "Concierge CapMarchés",
     subtitle: "Réponses traçables, sans hallucination",
     placeholder: "Posez votre question…",
     send: "Envoyer",

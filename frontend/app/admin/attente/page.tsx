@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandMark } from "@/components/capmarches-brand";
+
 // Liste d'attente (admin) — parcours d'invitation : pending → invited →
 // active, ou rejected. Layout exact : titre + compteurs, onglets de statut,
 // recherche/secteur, tableau (plus récent d'abord), drawer latéral avec
@@ -249,10 +251,10 @@ export default function WaitlistPage() {
 
   return (
     <div className="min-h-screen flex flex-col bg-paper">
-      <header className="sticky top-0 z-40 bg-[#f5f0e6ed] backdrop-blur-md border-b border-[#dcd6cb] px-4 lg:px-8 py-3">
-        <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4">
+      <header className="sm:sticky top-0 z-40 bg-white border-b border-line px-4 lg:px-8 py-3">
+        <div className="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-ink text-white flex items-center justify-center font-bold font-display text-lg">SK</div>
+            <BrandMark/>
             <div>
               <h1 className="font-display font-bold text-base text-ink leading-none">Liste d&apos;attente</h1>
               <div className="text-[11px] text-muted mt-0.5">Invitations & parcours d&apos;accès anticipé</div>

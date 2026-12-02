@@ -160,19 +160,18 @@ export default function AdminTendersPage() {
 
   return (
     <main className="page container">
-      <nav className="topnav" style={{ marginBottom: 16 }}>
-        <Link href="/admin">← Administration</Link>
+      <nav aria-label="Navigation d’administration" className="topnav flex-wrap mb-4">
+        <Link href="/admin">Administration</Link>
         <Link href="/dashboard">Tableau de bord</Link>
       </nav>
 
-      <h1>Appels d&apos;offres — administration</h1>
+      <h1 className="text-2xl font-bold text-ink">Appels d&apos;offres</h1>
       <p className="subtitle">
-        Liste des tenders, filtres expiration/score/type et création manuelle. Aucune création ne
-        déclenche de GO automatique : le verdict reste soumis aux preuves caution/budget.
+        Consultez les appels d&apos;offres, filtrez les résultats ou ajoutez une consultation.
       </p>
 
-      {erreur && <div className="message message-err">{erreur}</div>}
-      {message && <div className="message message-ok">{message}</div>}
+      {erreur && <div role="alert" className="message message-err">{erreur}</div>}
+      {message && <div role="status" className="message message-ok">{message}</div>}
 
       <section className="panel">
         <h2 style={{ marginTop: 0 }}>Filtres</h2>

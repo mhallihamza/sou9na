@@ -8,25 +8,35 @@ const fixed="2026-12-15";
  const browser=await chromium.launch({headless:true});
  try{
  for(const ar of [false,true]){
-  const ctx=await browser.newContext({viewport:{width:360,height:800},acceptDownloads:true});
+  const width=ar?390:1440;
+  const ctx=await browser.newContext({viewport:{width,height:ar?844:1000},acceptDownloads:true});
   await ctx.addInitScript(ar=>{
    localStorage.setItem("sou9na_auth",JSON.stringify({role:"entreprise",token:"test"}));
    localStorage.setItem("sou9na-lang",ar?"ar":"fr");
   },ar);
-  const row={id:"room-test",reference:"TEST-UI/2026",title:"Marché de test",lot:0,readiness:"draft",scope_reviewed:false};
+  const row={id:"room-test",reference:"TEST-UI/2026",title:"Fourniture et installation de matériel informatique",lot:0,readiness:"draft",scope_reviewed:false,analysis_revision:"qa"};
   const room={room:row,items:[
-    {id:"memo",title:"Note sur les moyens humains et techniques",requirement:"QA",source:{filename:"RC.pdf",initial_stage:"submission"},stage:"submission",document_status:"missing"},
-    {id:"identification",title:"Fiche d’identité",requirement:"QA",source:{filename:"RC.pdf",initial_stage:"submission"},stage:"submission",document_status:"missing"},
-  ],drafts:[],rfqs:[],lines:[],estimate:"75300",assumptions:{},
+    {id:"memo",title:"Note sur les moyens humains et techniques",requirement:"Décrivez les moyens humains et techniques consacrés à l’exécution du marché.",source:{filename:"RC.pdf",pages:"4",article:"Article 6",initial_stage:"submission",area:"technical",section:"technical",mandatory:true},stage:"submission",document_status:"missing"},
+    {id:"identification",title:"Fiche d’identité",requirement:"Joindre la fiche d’identité et vérifier le signataire.",source:{filename:"RC.pdf",pages:"2",article:"Article 3",initial_stage:"submission",mandatory:true},stage:"submission",document_status:"missing"},
+  ],drafts:[],rfqs:[],lines:[],estimate:"75300",assumptions:{},workspace_enabled:true,progress:{completed:0,total:2},
     pricing:{ht:"0",vat:"0",ttc:"0",profit:null,margin:null,complete:false},audit:[{code:"pricing",severity:"blocker",message:"Chiffrage incomplet."}]};
-  let uploaded=false, followed=false, complete=false, approved=false, opened=0, supplierSaved=false;
+  let uploaded=false, followed=false, complete=false, approved=false, opened=0, supplierSaved=false, section=null, proofLinked=false;
   let documentTitle="Justificatif QA";
-  const currentRoom=()=>({...room,room:{...row,readiness:approved?"ready":"draft"},
-    pricing:{...room.pricing,complete},audit:complete?[]:room.audit});
+  const currentRoom=()=>({...room,room:{...row,readiness:approved?"ready":"draft"},sections:section?[section]:[],
+    lines:complete?[{id:"one",number:"1",designation:"Poste de travail",unit:"U",quantity:"2",unit_price:"100.00",line_ht:"200.00",vat:"20"}]:[],
+    progress:{completed:Number(proofLinked)+Number(!!section?.approved_at),total:2},
+    items:room.items.map(item=>item.id==="identification" && proofLinked
+      ? {...item,document_version_id:"v1",filename:"qa.pdf",confirmation:"reviewed",document_status:"valid"} : item),
+    pricing:{...room.pricing,complete,ht:complete?"200":"0",vat:complete?"40":"0",ttc:complete?"240":"0"},
+    audit:[
+      ...(proofLinked?[]:[{code:"piece",severity:"blocker",item_id:"identification",message:"Fiche d’identité · Pièce à joindre."}]),
+      ...(section?.approved_at?[]:[{code:"proposal_section",severity:"blocker",area:"technical",section:"technical",message:"Approche technique · Brouillon à relire."}]),
+      ...(complete?[]:room.audit),
+    ]});
   await ctx.route("**/api/**",async route=>{
    const url=new URL(route.request().url());
    const p=url.pathname.replace("/api/preparation","");
-   if(p==="/api/opportunity-detail")return route.fulfill({json:{company:{company_id:"test-company"},opportunity:{id:row.reference,source_ref:row.reference,official_title:row.title,title:{fr:row.title,ar:row.title},buyer:{fr:"Acheteur QA",ar:"صاحب الصفقة"},multi_lot:false,saved:followed}}});
+   if(p==="/api/opportunity-detail")return route.fulfill({json:{company:{company_id:"test-company",name:"Atlas Réseaux & Maintenance"},opportunity:{id:row.reference,source_ref:row.reference,official_title:row.title,title:{fr:row.title,ar:"توريد وتركيب معدات معلوماتية"},buyer:{fr:"Acheteur de démonstration",ar:"صاحب الصفقة التجريبية"},deadline:"2026-12-15",deadline_time:"10:00",amount:75300,multi_lot:false,saved:followed}}});
    if(p==="/api/opportunity-save"){ followed=true; return route.fulfill({json:{saved:true}}); }
    if(p==="/capabilities")return route.fulfill({json:{enabled:true,rfq_email:false,supplier_discovery:true}});
    if(p==="/vault"){
@@ -67,10 +77,23 @@ const fixed="2026-12-15";
     }
     assert.ok(followed, "a direct start first saves the tender");
     opened++;
-    return route.fulfill({json:room});
+    return route.fulfill({json:currentRoom()});
+   }
+   if(p==="/rooms/room-test/items/identification"){
+    const body=route.request().postDataJSON();
+    assert.equal(body.document_version_id,"v1");
+    assert.equal(body.confirmation,"reviewed");
+    proofLinked=true;
+    return route.fulfill({json:{}});
    }
    if(p==="/rooms/room-test/pricing/lines"){complete=true; return route.fulfill({json:{}});}
-   if(p==="/rooms/room-test/approve"){assert.ok(complete);approved=true;return route.fulfill({json:{}});}
+   if(p==="/rooms/room-test/proposal/technical"){
+    const request=route.request().postDataJSON();
+    assert.equal(request.revision,section?.revision??0);
+    section={section:"technical",content:request.content,revision:request.revision+1,approved_at:request.approve?fixed:null};
+    return route.fulfill({json:section});
+   }
+   if(p==="/rooms/room-test/approve"){assert.ok(complete && proofLinked && section?.approved_at);approved=true;return route.fulfill({json:{}});}
    if(p==="/rooms/room-test/export"){
     assert.ok(approved);
     return route.fulfill({status:200,contentType:"application/zip",body:Buffer.from("PK")});
@@ -79,6 +102,11 @@ const fixed="2026-12-15";
    return route.fulfill({status:404,json:{detail:"Unknown route"}});
   });
   const page=await ctx.newPage();
+  const shot=async name=>{
+   if(!root) return;
+   await page.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
+   await page.screenshot({path:path.join(root,name+".png"),fullPage:true});
+  };
   const faults=[];page.on("pageerror",err=>faults.push(err.message));
   await page.goto(origin+"/preparation?view=vault");
   await page.locator('input[name=title]').fill("Justificatif QA");
@@ -88,6 +116,7 @@ const fixed="2026-12-15";
   await page.locator('input[type=file]').first().setInputFiles({name:"qa.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nQA")});
   await page.getByRole("button",{name:ar?"إيداع الوثيقة":"Déposer la pièce"}).click();
   await page.getByText("Justificatif QA",{exact:true}).waitFor();
+  await page.getByText(ar?"إدارة الوثيقة":"Gérer la pièce",{exact:true}).click();
   await page.getByRole("button",{name:ar?"تعديل بيانات الوثيقة":"Modifier les informations",exact:true}).click();
   const metadataForm=page.locator("form").filter({has:page.getByRole("button",{name:ar?"احفظ التعديلات":"Enregistrer les modifications",exact:true})});
   assert.equal(await metadataForm.locator('input[type=file]').count(),0);
@@ -97,38 +126,67 @@ const fixed="2026-12-15";
   await page.getByRole("button",{name:ar?"افحص الوثيقة":"Contrôler le document",exact:true}).click();
   await page.getByText(ar?"2 مقاطع قابلة للقراءة":"2 passages lisibles",{exact:true}).waitFor();
   assert.equal(await page.locator("main").evaluate(element=>element.closest("[dir]").dir),ar?"rtl":"ltr");
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
-  if(root) await page.screenshot({path:path.join(root,ar?"vault-ar.png":"vault-fr.png"),fullPage:true});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
   await page.goto(origin+"/preparation?reference=TEST-UI%2F2026");
   await page.getByRole("button",{name:ar?"ابدأ التحضير":"Démarrer la préparation",exact:true}).click();
   const steps=page.getByRole("navigation",{name:ar?"مراحل التحضير":"Étapes de préparation",exact:true});
   await steps.waitFor();
-  assert.equal(await steps.getByRole("button").count(),3);
+  assert.equal(await steps.getByRole("button").count(),5);
+  await page.getByRole("heading",{name:ar?"نظرة عامة":"Vue d’ensemble"}).waitFor();
+  if(!ar){
+   await shot("01-overview");
+   await page.setViewportSize({width:390,height:844});
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+   await shot("07-mobile-390");
+   await page.setViewportSize({width,height:1000});
+  }
+  await steps.getByRole("button",{name:ar?"الملف الإداري":"Dossier administratif",exact:true}).click();
+  if(!ar) await shot("02-administrative");
+  await page.getByRole("button",{name:/Fiche d’identité/}).click();
+  const vaultSearch=page.getByRole("searchbox",{name:ar?"ابحث في الخزنة":"Rechercher dans le coffre-fort"});
+  await vaultSearch.fill("renommé");
+  assert.equal(await page.locator("select[name=doc] option").count(),2);
+  await page.locator("select[name=doc]").selectOption("v1");
+  if(!ar) await shot("03-vault-selector");
+  await page.locator("select[name=confirmation]").selectOption("reviewed");
+  await page.getByRole("button",{name:ar?"حفظ هذه الوثيقة":"Enregistrer cette pièce"}).click();
+  await page.getByText(ar?"تم تنفيذ الإجراء.":"Action terminée.",{exact:true}).waitFor();
   await page.getByRole("button",{name:ar?"نماذج Word":"Modèles Word",exact:true}).click();
-  await page.getByText(ar?"إعداد مذكرة الوسائل":"Rédiger la note sur les moyens",{exact:true}).waitFor();
   await page.getByText(ar?"إنشاء بطاقة تعريف الشركة":"Créer une fiche d’identité",{exact:true}).waitFor();
-  const review=steps.getByRole("button",{name:ar?"المراجعة والتصدير":"Vérifier et exporter",exact:true});
+  await steps.getByRole("button",{name:ar?"العرض التقني":"Proposition technique",exact:true}).click();
+  const editor=page.getByRole("textbox",{name:ar?"نص العرض":"Texte de la proposition"});
+  await editor.fill(ar?"يصف هذا القسم الموارد المؤكدة للتنفيذ.":"Notre équipe affectera les moyens décrits dans les justificatifs validés.");
+  await page.getByRole("button",{name:ar?"حفظ المسودة":"Enregistrer le brouillon"}).click();
+  await page.getByText(ar?"المسودة محفوظة":"Brouillon enregistré",{exact:true}).waitFor();
+  await shot(ar?"08-arabic-rtl":"04-technical");
+  page.once("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:ar?"اعتماد بعد المراجعة":"Approuver après relecture"}).click();
+  await page.getByText(ar?"نسخة راجعتها الشركة":"Version relue par l’entreprise",{exact:true}).waitFor();
+  const review=steps.getByRole("button",{name:ar?"المراجعة النهائية":"Contrôle final",exact:true});
   await review.click();
   const approve=page.getByRole("button",{name:ar?"اعتماد التحضير":"Approuver la préparation",exact:true});
   assert.ok(await approve.isDisabled());
-  await page.getByRole("button",{name:ar?"إكمال التسعير أو البطاقات":"Compléter le prix ou les fiches",exact:true}).click();
+  await page.getByRole("button",{name:ar?"استكمل الكميات والأسعار ونسب الضريبة":"Chiffrage incomplet.",exact:true}).click();
   for(const [key,value] of Object.entries({number:"1",description:"QA",quantity:"2",price:"100",vat:"20"})){
    await page.locator("input[name="+key+"]").fill(value);
   }
   await page.getByRole("button",{name:ar?"حفظ السطر":"Enregistrer la ligne",exact:true}).click();
   await page.getByText(ar?"تم تنفيذ الإجراء.":"Action terminée.",{exact:true}).waitFor();
+  if(!ar) await shot("05-financial");
   await review.click();
   page.once("dialog",dialog=>dialog.accept());
   await approve.click();
   const exportPack=page.getByRole("button",{name:ar?"تنزيل ملف ZIP":"Télécharger le ZIP",exact:true});
   await exportPack.waitFor();
+  if(!ar) await shot("06-final-review");
   const downloaded=page.waitForEvent("download");
   await exportPack.click();
   assert.equal((await downloaded).suggestedFilename(),"dossier-a-verifier.zip");
   await page.reload();
+  await review.click();
   await exportPack.waitFor();
   assert.equal(opened,1,"an existing room must resume with no new POST");
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
   if(!ar){
    await page.goto(origin+"/preparation?reference=TEST-UI%2F2026&section=devis");
    await page.getByRole("button",{name:"Chercher sur le web",exact:true}).click();
@@ -142,10 +200,9 @@ const fixed="2026-12-15";
    await page.getByRole("button",{name:"Ajouté au répertoire",exact:true}).waitFor();
    assert.ok(supplierSaved);
   }
-  if(root) await page.screenshot({path:path.join(root,ar?"room-ar.png":"room-fr.png"),fullPage:true});
   assert.deepEqual(faults,[]);
   await ctx.close();
-  console.log("PASS", ar?"AR RTL":"FR", "vault upload, direct start, three steps, approval and ZIP at 360px");
+  console.log("PASS", ar?"AR RTL (390px)":"FR (1440px)", "vault upload and selector, dossier, five areas, proposal save, pricing, approval and ZIP");
  }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

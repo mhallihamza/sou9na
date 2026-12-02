@@ -20,8 +20,6 @@ const SANS_PREFIXE = [
 ];
 
 const nextConfig = {
-  // Font stylesheets are linked by the layout and loaded by the browser.
-  optimizeFonts: false,
   experimental: { proxyTimeout: 240_000 },
   async rewrites() {
     return {

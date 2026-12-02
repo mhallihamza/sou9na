@@ -3,8 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import OpportunityReview from "@/components/opportunity-review";
 import { preparationHref } from "@/components/preparation-link";
-import ChatPanel from "@/components/chat-panel";
+import CompanyHeader from "@/components/company-header";
+import DashboardOverview, { type PreparationOverview } from "@/components/dashboard-overview";
+import { ActionLink, Button, Card, ConfirmDialog, Input, PageHeader, Select, StateMessage } from "@/components/cap-ui";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { nextTask } from "@/components/decision-brief";
 import { DecisionStatuses, TenderDeadline } from "@/components/decision-status";
 import { preparation } from "@/lib/preparation";
@@ -16,7 +19,7 @@ import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp
 import { followingLabels, verdictLabels } from "@/lib/tender-i18n";
 import { api } from "@/lib/api";
 import type { CompanyProfile, Opportunity } from "@/lib/types";
-import { clearAuth, getAuth } from "../lib";
+import { getAuth } from "../lib";
 import BrandLoader from "../brand-loader";
 
 // ------------------------------------------------------------------ types
@@ -89,7 +92,7 @@ const T: Record<Lang, Record<string, string>> = {
     keyGuarantee: "Caution provisoire",
     notProvided: "Non renseigné",
 
-    drawerSubtitle: "Analyse d'opportunité Sou9na",
+    drawerSubtitle: "Analyse d'opportunité CapMarchés",
     matchLabel: "MATCH /100",
     breakdownHeader: "Détail des facteurs de Match",
     sectorFit: "Adéquation sectorielle",
@@ -100,13 +103,13 @@ const T: Record<Lang, Record<string, string>> = {
     risksHeader: "Points à vérifier dans le dossier",
     noRisks: "Aucun point bloquant identifié dans les pièces analysées.",
     risksNote:
-      "Actions de vérification déduites du dossier officiel. Sou9na n'affirme aucune pénalité ni retard non mentionné dans les pièces.",
+      "Actions de vérification déduites du dossier officiel. CapMarchés n'affirme aucune pénalité ni retard non mentionné dans les pièces.",
     recommendationsHeader: "Recommandations",
-    adviceHeader: "Conseil Sou9na",
+    adviceHeader: "Conseil CapMarchés",
     openFull: "Voir le dossier complet",
     officialSourceTitle: "Document Officiel & CPS",
     officialSourceDesc:
-      "Le résumé Sou9na est indicatif. Consultez le dossier de consultation officiel avant tout engagement.",
+      "Le résumé CapMarchés est indicatif. Consultez le dossier de consultation officiel avant tout engagement.",
     openSourceBtn: "Ouvrir l'avis sur le portail",
     closeBtn: "Fermer",
     saveDossier: "Enregistrer dans Mes dossiers",
@@ -180,7 +183,7 @@ const T: Record<Lang, Record<string, string>> = {
     sizeSmall: "TPE / petite entreprise",
     sizePme: "PME",
     sizeLarge: "Grande entreprise",
-    footer: "© 2026 Sou9na — Intelligence des marchés publics au Maroc",
+    footer: "© 2026 CapMarchés — Intelligence des marchés publics au Maroc",
   },
   ar: {
     espacePro: "فضاء المقاولة",
@@ -233,7 +236,7 @@ const T: Record<Lang, Record<string, string>> = {
     keyGuarantee: "الضمان المؤقت",
     notProvided: "غير محدد",
 
-    drawerSubtitle: "تحليل الفرصة من Sou9na",
+    drawerSubtitle: "تحليل الفرصة من CapMarchés",
     matchLabel: "التوافق /100",
     breakdownHeader: "تفاصيل عوامل التوافق",
     sectorFit: "ملاءمة القطاع",
@@ -244,13 +247,13 @@ const T: Record<Lang, Record<string, string>> = {
     risksHeader: "نقاط يجب التحقق منها في الملف",
     noRisks: "لم يتم تحديد أي نقطة حاجزة في المستندات المحللة.",
     risksNote:
-      "إجراءات تحقق مستنتجة من الملف الرسمي. لا يؤكد Sou9na أي غرامة أو تأخير غير مذكور في المستندات.",
+      "إجراءات تحقق مستنتجة من الملف الرسمي. لا يؤكد CapMarchés أي غرامة أو تأخير غير مذكور في المستندات.",
     recommendationsHeader: "التوصيات",
-    adviceHeader: "نصيحة Sou9na",
+    adviceHeader: "نصيحة CapMarchés",
     openFull: "عرض الملف الكامل",
     officialSourceTitle: "الوثيقة الرسمية ودفتر الشروط",
     officialSourceDesc:
-      "ملخص Sou9na إرشادي. يرجى الاطلاع على ملف الاستشارة الرسمي قبل أي التزام.",
+      "ملخص CapMarchés إرشادي. يرجى الاطلاع على ملف الاستشارة الرسمي قبل أي التزام.",
     openSourceBtn: "فتح الإعلان على البوابة",
     closeBtn: "إغلاق",
     saveDossier: "حفظ في ملفاتي",
@@ -322,7 +325,7 @@ const T: Record<Lang, Record<string, string>> = {
     sizeSmall: "مقاولة صغيرة",
     sizePme: "مقاولة متوسطة",
     sizeLarge: "مقاولة كبيرة",
-    footer: "© 2026 Sou9na — ذكاء طلبات العروض العمومية بالمغرب",
+    footer: "© 2026 CapMarchés — ذكاء طلبات العروض العمومية بالمغرب",
   },
 };
 
@@ -351,14 +354,20 @@ function toOpp(o: Opportunity): Opp {
 export default function DashboardWorkspace({ catalog = false }: { catalog?: boolean }) {
   const [savingId,setSavingId] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("fr");
-  const [tab, setTab] = useState<CompanyTab>("feed");
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const section = searchParams.get("section");
+  const tab: CompanyTab = !catalog && (section === "dossiers" || section === "profile" || section === "alerts") ? section : "feed";
+  const search = catalog ? searchParams.get("q")?.slice(0, 180) || "" : "";
   const [opps, setOpps] = useState<Opp[]>([]);
   const [loading, setLoading] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
   const [companyId, setCompanyId] = useState("");
   const [initStatus, setInitStatus] = useState<"ready" | "running" | "error">("ready");
   const [apiError, setApiError] = useState("");
-  const [companyName, setCompanyName] = useState("Sou9na");
-  const [companyInitials, setCompanyInitials] = useState("S");
+  const [companyName, setCompanyName] = useState("");
+  const [removeTarget, setRemoveTarget] = useState<Opp | null>(null);
+  const [kw, setKw] = useState("");
   const [digestInfo, setDigestInfo] = useState<{
     date: string;
     lines: Array<{
@@ -375,21 +384,22 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const section = new URLSearchParams(window.location.search).get("section");
-    if (section === "dossiers" || section === "profile" || section === "alerts") setTab(section);
     const language = localStorage.getItem("sou9na-lang") === "ar" ? "ar" : "fr";
     setLang(language);
     document.documentElement.lang = language;
     document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
     const auth = getAuth();
     if (!auth) {
-      window.location.href = "/login";
+      router.replace("/login");
       return;
     }
     if (auth.role === "admin") {
-      window.location.href = "/admin";
+      router.replace("/admin");
     }
-  }, []);
+    setAuthenticated(auth.role === "entreprise");
+  }, [router]);
+
+  useEffect(() => setKw(search), [search]);
 
   useEffect(() => {
     if (getAuth()?.role !== "entreprise") return;
@@ -405,16 +415,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           prochain = setTimeout(charger, 4000);
         }
         setOpps(data.opportunities.map(toOpp));
-        const nom = data.company?.nom || "Sou9na";
-        setCompanyName(nom);
-        setCompanyInitials(
-          nom
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((mot) => mot[0] || "")
-            .join("")
-            .toUpperCase() || "S",
-        );
+        setCompanyName(data.company?.nom || "");
         setDigestInfo({
           date: data.date,
           lines: data.digest?.top_matchs || [],
@@ -439,7 +440,6 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   }, []);
 
   // filtres
-  const [kw, setKw] = useState("");
   const [sector, setSector] = useState("all");
   const [city, setCity] = useState("all");
   const [verdict, setVerdict] = useState("all");
@@ -454,6 +454,8 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [now, setNow] = useState(Date.now);
   const [preparationEnabled, setPreparationEnabled] = useState(false);
+  const [overview, setOverview] = useState<PreparationOverview | null>(null);
+  const [overviewState, setOverviewState] = useState<"loading" | "unavailable" | "disabled" | "ready">("loading");
   const listRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -464,11 +466,21 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   useEffect(() => {
     if (getAuth()?.role !== "entreprise") return;
     let current = true;
-    void preparation<{ enabled: boolean }>("/capabilities").then(result => {
-      if (current) setPreparationEnabled(result.enabled);
-    }).catch(() => {});
+    void preparation<{ enabled: boolean }>("/capabilities").then(async result => {
+      if (!current) return;
+      setPreparationEnabled(result.enabled);
+      if (!result.enabled) {
+        setOverviewState("disabled");
+      } else if (!catalog) {
+        const summary = await preparation<PreparationOverview>("/overview");
+        if (current) {
+          setOverview(summary);
+          setOverviewState("ready");
+        }
+      }
+    }).catch(() => { if (current) setOverviewState("unavailable"); });
     return () => { current = false; };
-  }, []);
+  }, [catalog]);
 
   useEffect(() => setVisibleCount(PAGE_SIZE), [kw, sector, city, verdict, otype, sort, weekOnly]);
 
@@ -623,7 +635,6 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const saved = useMemo(() => opps.filter((o) => o.saved), [opps]);
   const activeOpp = activeId ? opps.find((o) => o.id === activeId) : null;
 
-  const readyCount = opps.filter(o => tenderDecision(o).state === "go").length;
 
   // ---------------------------------------------------------- actions
   async function toggleSave(o: Opp) {
@@ -684,59 +695,24 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const refinementCount = [sector, city, otype].filter(value => value !== "all").length;
 
   function selectTab(next: typeof tab) {
-    setTab(next);
-    window.scrollTo({ top: 0 });
+    router.push(next === "feed" ? "/dashboard" : `/dashboard?section=${next}`);
   }
 
-  function focusList(filter: string = "all", deadline = false) {
-    resetFilters();
-    setVerdict(filter);
-    setWeekOnly(deadline);
-    listRef.current?.focus({ preventScroll: true });
-    listRef.current?.scrollIntoView({ block: "start" });
+  function requestFollow(offer: Opp) {
+    if (offer.saved) setRemoveTarget(offer);
+    else void toggleSave(offer);
   }
 
   const headerEl = (
-    <header className={styles.topbar}>
-      <span className={styles.breadcrumb}>{loc("Espace entreprise", "مساحة الشركة")} <span aria-hidden="true">/</span> <strong>{navigation.find(([id]) => id === tab)?.[1]}</strong></span>
-      <div className={styles.headerTools}>
-        {companyId && <ChatPanel lang={lang} companyId={companyId}/>}
-        <button type="button" className={styles.language} onClick={toggleLang} lang={ar ? "fr" : "ar"}>{ar ? "Français" : "العربية"}</button>
-        <div className={styles.account}>
-          <button type="button" className={styles.avatar} aria-label={t("tabProfile")} title={companyName} onClick={() => selectTab("profile")}>{companyInitials}</button>
-          <button type="button" className={styles.iconButton} aria-label={t("logout")} title={t("logout")} onClick={() => { clearAuth(); window.location.href = "/"; }}><DashboardIcon name="logout"/></button>
-        </div>
-      </div>
-    </header>
+    <CompanyHeader lang={lang} onLanguage={toggleLang} company={authenticated} companyId={companyId} companyName={companyName}>
+      <Link href="/dashboard">{loc("Espace entreprise", "مساحة الشركة")}</Link><span aria-hidden="true">/</span>
+      <strong aria-current="page">{navigation.find(([id]) => id === tab)?.[1]}</strong>
+    </CompanyHeader>
   );
-
-  const overviewEl = (
-    <>
-      <section className={styles.hero} aria-labelledby="dashboard-title">
-        <div>
-          <p className={styles.company}><DashboardIcon name="building"/> <bdi>{companyName}</bdi></p>
-          <h1 id="dashboard-title">{loc("Pilotez vos marchés publics", "أدر فرص الصفقات العمومية")}</h1>
-          <p>{loc("Repérez les marchés adaptés à votre entreprise et préparez vos réponses à temps.", "اختر الصفقات المناسبة لشركتك وجهّز عروضك في الوقت المحدد.")}</p>
-        </div>
-        <Link className={styles.heroLink} href="/offres">{loc("Explorer les offres", "استكشف العروض")} {arrow}</Link>
-      </section>
-
-      <section className={styles.metrics} aria-label={loc("Indicateurs de la sélection", "مؤشرات الفرص المختارة")}>
-        <button type="button" onClick={() => focusList("go")}>
-          <span className={styles.metricIcon}><DashboardIcon name="check"/></span>
-          <span><strong>{readyCount}</strong><span>{loc("À préparer", "للتحضير")}</span></span>{arrow}
-        </button>
-        <button type="button" onClick={() => focusList("all", true)}>
-          <span className={styles.metricIcon}><DashboardIcon name="clock"/></span>
-          <span><strong>{closingWeek.length}</strong><span>{loc("Clôtures sous 7 jours", "إغلاق خلال ٧ أيام")}</span></span>{arrow}
-        </button>
-        <button type="button" onClick={() => selectTab("dossiers")}>
-          <span className={styles.metricIcon}><DashboardIcon name="folder"/></span>
-          <span><strong>{saved.length}</strong><span>{loc("Dossiers suivis", "الملفات المتابَعة")}</span></span>{arrow}
-        </button>
-      </section>
-    </>
-  );
+  const relevant = closingOffers.map(({ offer }) => offer).filter(offer => {
+    const decision = tenderDecision(offer);
+    return decision.score != null && (decision.state === "go" || decision.state === "study");
+  }).sort((a, b) => (tenderDecision(b).score ?? 0) - (tenderDecision(a).score ?? 0));
 
   function offerRow(o: Opp) {
     const { estimate, guarantee, exempt } = decisionAmounts(o);
@@ -752,7 +728,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
             {o.best_lot != null && <span>{loc("Lot", "الحصة")} {o.best_lot}</span>}
           </div>
           <div className={styles.offerTools}>
-            <button type="button" className={styles.iconButton} aria-pressed={o.saved} aria-label={followLabel} title={followLabel} disabled={savingId !== null} onClick={() => void toggleSave(o)}>
+            <button type="button" className={styles.iconButton} aria-pressed={o.saved} aria-label={followLabel} title={followLabel} disabled={savingId !== null} onClick={() => requestFollow(o)}>
               <DashboardIcon name="bookmark"/>
             </button>
             <button type="button" className={styles.iconButton} aria-label={loc("Télécharger le DCE", "تحميل ملف المناقصة")} title={loc("Télécharger le DCE", "تحميل ملف المناقصة")} disabled={downloading === o.id} onClick={() => void downloadOriginal(o.id)}>
@@ -791,7 +767,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
         </header>
         <div className={styles.listFilters}>
           <div className={styles.toolbar}>
-            <label className={styles.search}><DashboardIcon name="search"/><input type="search" value={kw} onChange={event => setKw(event.target.value)} aria-label={t("searchPlaceholder")} placeholder={t("searchPlaceholder")}/></label>
+            <label className={styles.search}><DashboardIcon name="search"/><Input type="search" value={kw} onChange={event => setKw(event.target.value)} aria-label={t("searchPlaceholder")} placeholder={t("searchPlaceholder")}/></label>
             <button type="button" className={styles.filterButton} aria-expanded={filtersOpen} aria-controls="advanced-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
               <DashboardIcon name="filter"/>{loc("Filtres", "الفلاتر")}{refinementCount > 0 && <b>{refinementCount}</b>}
             </button>
@@ -819,10 +795,13 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
                   onClick={() => setVerdict(key)}>{key === "all" ? loc("Toutes", "الكل") : verdictLabels[lang][key]}</button>
               ))}
             </div>
-            <select aria-label={loc("Tri des opportunités", "ترتيب الفرص")} value={sort} onChange={event => setSort(event.target.value)}>
+            <Select aria-label={loc("Tri des opportunités", "ترتيب الفرص")} value={sort} onChange={event => setSort(event.target.value)}>
               <option value="deadline">{loc("Clôture proche", "أقرب إغلاق")}</option>
               <option value="score">{loc("Meilleur Match", "أعلى مطابقة")}</option>
-            </select>
+            </Select>
+            <button type="button" className={styles.filterButton} aria-pressed={weekOnly} onClick={() => setWeekOnly(!weekOnly)}>
+              {loc("Sous 7 jours", "خلال ٧ أيام")}
+            </button>
           </div>
           {(weekOnly || refinementCount > 0 || kw || verdict !== "all") && <div className={styles.appliedFilters}>
             {weekOnly && <button type="button" onClick={() => setWeekOnly(false)}>{loc("Clôture sous 7 jours", "إغلاق خلال ٧ أيام")} <span aria-hidden="true">×</span></button>}
@@ -875,11 +854,13 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   function dossierCard(o: Opp) {
     const { state, score } = tenderDecision(o);
     return (
-      <div key={o.id} className="bg-white border border-line rounded p-3 shadow-sm space-y-2 text-xs">
-        <div className="flex items-start justify-between gap-2">
-          <h4 className="font-bold text-ink leading-tight"><a className="hover:underline" href={opportunityHref(o.id)}>{o.title[lang]}</a></h4>
-          <span className="font-bold text-greenbrand text-xs">{score == null ? verdictLabels[lang][state] : `${score}/100`}</span>
+      <article key={o.id} className="min-w-0 rounded-xl border border-line bg-white p-3 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <bdi className="text-muted">{o.source_ref}</bdi>
+          {score == null ? <span className="font-semibold text-muted">{verdictLabels[lang][state]}</span>
+            : <bdi dir="ltr" className={styles.matchPill}>{score}/100</bdi>}
         </div>
+        <h4 className="font-bold text-ink leading-snug" dir="auto"><Link className="hover:underline" href={opportunityHref(o.id)}>{o.card_title || o.title[lang]}</Link></h4>
         <div className="text-[11px] text-muted">
           {o.city} · {fmtDate(o.deadline, lang)}
         </div>
@@ -888,12 +869,14 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           defaultValue={o.note}
           onBlur={(e) => saveNote(o.id, e.target.value)}
           placeholder={t("notePlaceholder")}
+          aria-label={t("notePlaceholder")}
           className="w-full bg-paper/50 border border-line rounded px-2 py-1 text-[11px] text-ink placeholder-muted focus:bg-white"
         />
         {preparationEnabled && (o.status === "study" || o.status === "prep") && <Link href={preparationHref(o)} className={styles.dossierPrep}>{loc("Préparer l’offre", "تحضير العرض")}{arrow}</Link>}
         <div className="flex items-center justify-between pt-1 text-[10px]">
           <select
             value={o.status}
+            aria-label={loc("État du dossier","حالة الملف")}
             onChange={(e) => changeStatus(o.id, e.target.value as Status)}
             className="bg-paper border border-line rounded px-1.5 py-0.5 text-ink font-semibold"
           >
@@ -903,33 +886,23 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
             <option value="lost">{t("statusLost")}</option>
           </select>
           <button
-            onClick={() => toggleSave(o)}
+            onClick={() => setRemoveTarget(o)}
             className="text-redbrand font-bold hover:underline"
             type="button"
           >
             {t("remove")}
           </button>
         </div>
-      </div>
+      </article>
     );
   }
 
   const dossiersEl = (
     <section className="space-y-4">
-      <div className="bg-white border border-line rounded-lg p-4 shadow-sm flex items-center justify-between">
-        <div>
-          <h2 className="font-display text-xl font-bold text-ink">{t("dossiersTitle")}</h2>
-          <p className="text-xs text-muted">{t("dossiersSub")}</p>
-        </div>
-        <button
-          onClick={() => setTab("feed")}
-          className="bg-greenbrand text-white px-3 py-1.5 rounded text-xs font-bold hover:bg-[#18553f] transition-all"
-          type="button"
-        >
-          + {t("tabFeed")}
-        </button>
-      </div>
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+      <PageHeader title={loc("Mes dossiers","ملفاتي")} icon={<DashboardIcon name="folder"/>} action={<ActionLink href="/offres" tone="primary">{loc("Explorer les opportunités","استكشف الفرص")}{arrow}</ActionLink>}>
+        <p>{t("dossiersSub")}</p>
+      </PageHeader>
+      <div className={styles.dossierBoard}>
         {(
           [
             ["study", t("colStudy"), t("emptyStudy"), "bg-amberbrand"],
@@ -964,19 +937,15 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
 
   // ---------------------------------------------------------- profil
   const profileEl = (
-    <section className="mx-auto max-w-5xl space-y-5 pb-8">
-      <header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-line bg-white p-4 shadow-sm sm:p-6">
-        <div>
-          <h2 className="font-display text-2xl font-bold text-ink">{t("profileHeading")}</h2>
-          <p className="mt-1 max-w-2xl text-sm text-muted">{profileText(
+    <section className="space-y-5 pb-8">
+      <PageHeader title={t("profileHeading")} icon={<DashboardIcon name="building"/>} action={profile && <ActionLink href="#company-evidence">
+          {profileText("Gérer les justificatifs", "إدارة الوثائق الداعمة")}
+        </ActionLink>}>
+          <p>{profileText(
             "Renseignez vos capacités pour évaluer les lots. Préparez vos justificatifs pour répondre aux consultations qui vous intéressent.",
             "أدخل قدرات شركتك لتقييم الحصص، وجهّز وثائقك للمشاركة في طلبات العروض التي تهمك.",
           )}</p>
-        </div>
-        {profile && <a href="#company-evidence" className="inline-flex min-h-11 items-center rounded-lg border border-line px-4 text-sm font-bold text-greenbrand hover:bg-paper">
-          {profileText("Gérer les justificatifs", "إدارة الوثائق الداعمة")}
-        </a>}
-      </header>
+      </PageHeader>
       <div className="space-y-6 rounded-2xl border border-line bg-white p-4 shadow-sm sm:p-6">
         <form
           onSubmit={(e) => {
@@ -1106,35 +1075,36 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   // ---------------------------------------------------------- alertes
   const alertsEl = (
     <section className={styles.digest} aria-labelledby="alerts-heading">
-      <header>
-        <div>
-          <h1 id="alerts-heading">{loc("Alertes et synthèses", "التنبيهات والملخصات")}</h1>
-          <p>{loc("Retrouvez les opportunités de votre synthèse quotidienne.", "اطّلع على الفرص الواردة في ملخصك اليومي.")}</p>
-        </div>
-        {preparationEnabled && <Link className={styles.analysisButton} href="/preparation?view=alerts">{loc("Gérer les alertes de préparation", "إدارة تنبيهات التحضير")}{arrow}</Link>}
-      </header>
-      <section className={styles.panel} aria-labelledby="digest-heading">
-        <header>
-          <span className={styles.panelIcon}><DashboardIcon name="bell"/></span>
-          <div><h2 id="digest-heading">{loc("Synthèse quotidienne", "الملخص اليومي")}</h2>
-          {digestInfo?.date && <p>{fmtDate(digestInfo.date, lang)}</p>}</div>
-        </header>
-        {digestInfo?.lines.length ? <ul className={styles.digestItems}>
+      <PageHeader title={loc("Alertes et synthèses", "التنبيهات والملخصات")} id="alerts-heading" icon={<DashboardIcon name="bell"/>}
+        action={preparationEnabled && <ActionLink href="/preparation?view=alerts">{loc("Rappels de dossier", "تذكيرات الملفات")}{arrow}</ActionLink>}>
+        <p>{loc("Consultez les opportunités repérées dans votre veille quotidienne.", "اطّلع على الفرص التي رصدتها المتابعة اليومية.")}</p>
+      </PageHeader>
+      <Card id="daily-digest" title={loc("Synthèse quotidienne", "الملخص اليومي")} icon={<DashboardIcon name="bell"/>}
+        action={digestInfo?.date && <time className="text-sm text-muted" dateTime={digestInfo.date}>{fmtDate(digestInfo.date,lang)}</time>}>
+        {loading ? <StateMessage state="loading" title={loc("Chargement de la synthèse…", "جارٍ تحميل الملخص…")}/>
+          : apiError ? <StateMessage state="error" title={loc("La synthèse est temporairement indisponible.", "الملخص غير متاح مؤقتًا.")}>
+            <Button onClick={() => window.location.reload()}>{loc("Réessayer", "إعادة المحاولة")}</Button>
+          </StateMessage>
+          : digestInfo?.lines.length ? <ul className={styles.digestItems}>
           {digestInfo.lines.map(item => {
             const offer = opps.find(o => o.id === item.reference);
+            const decision = offer ? tenderDecision(offer) : null;
             return <li key={item.reference}>
               <div><bdi dir="ltr">{offer?.source_ref || item.reference}</bdi><h3>{offer?.card_title || item.objet || item.reference}</h3></div>
+              {decision?.score != null && <bdi dir="ltr" className={styles.matchPill}>{decision.score}/100</bdi>}
               <Link href={opportunityHref(item.reference)} className={styles.dossierPrep}>{loc("Ouvrir le dossier", "افتح الملف")}{arrow}</Link>
             </li>;
           })}
-        </ul> : <p className={styles.panelEmpty}>{loc("Aucune opportunité dans la synthèse du jour.", "لا توجد فرص في ملخص اليوم.")}</p>}
-      </section>
+        </ul> : <StateMessage title={loc("Aucune opportunité dans la synthèse du jour.", "لا توجد فرص في ملخص اليوم.")}>
+          <ActionLink href="/offres">{loc("Consulter les opportunités","عرض الفرص")}</ActionLink>
+        </StateMessage>}
+      </Card>
     </section>
   );
 
   // ---------------------------------------------------------- drawer
   const drawerEl = activeOpp ? <OpportunityReview key={activeOpp.id} offer={activeOpp} lang={lang} saving={savingId!==null}
-    onClose={()=>setActiveId(null)} onSave={()=>void toggleSave(activeOpp)}/> : null;
+    onClose={()=>setActiveId(null)} onSave={()=>requestFollow(activeOpp)}/> : null;
 
   // ---------------------------------------------------------- render
   const preparationSteps = lang === "fr"
@@ -1149,30 +1119,17 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
         "تجهيز قائمتك المختارة وتنبيهاتك",
       ];
 
-  // Le chargement « pro » en 3 étapes est réservé à la PREMIÈRE analyse :
-  // le temps est utilisé par le pipeline pour calculer scores et verdicts.
-  // Les simples rechargements gardent un loader léger et discret.
-  if (initStatus === "running") {
-    return (
-      <BrandLoader
-        label={lang === "fr"
-          ? "Préparation de votre espace Sou9na…"
-          : "جارٍ تجهيز مساحة Sou9na الخاصة بك…"}
-        showProgress
-        steps={preparationSteps}
-      />
-    );
-  }
-
+  const openingPage = !apiError && (loading && (tab === "feed" || tab === "dossiers") ||
+    tab === "feed" && initStatus === "running");
   return (
-    <div className={`client-workspace ${styles.workspace}`} dir={ar ? "rtl" : "ltr"} data-company-workspace>
+    <div className={`client-workspace ${styles.workspace}`} dir={ar ? "rtl" : "ltr"} lang={lang} data-company-workspace>
       <a className={styles.skip} href="#dashboard-content">{loc("Aller au contenu", "انتقل إلى المحتوى")}</a>
-      <CompanySidebar lang={lang} tab={tab} catalog={catalog} selectTab={selectTab} savedCount={saved.length} preparationEnabled={preparationEnabled}/>
+      <CompanySidebar lang={lang} tab={tab} catalog={catalog} selectTab={selectTab} savedCount={saved.length} companyName={companyName}/>
       <div className={styles.content}>
       {headerEl}
 
-      <main className={styles.main} id="dashboard-content">
-        {apiError && (
+      <main className={styles.main} id="dashboard-content" data-loading={openingPage || undefined} aria-busy={openingPage || undefined}>
+        {apiError && (tab === "feed" || tab === "dossiers") && (
           <section role="alert" className="rounded-lg border border-line bg-white p-5">
             <p>{lang === "fr" ? "Les opportunités sont temporairement indisponibles." : "الفرص غير متاحة مؤقتًا."}</p>
             <button type="button" className="review-secondary mt-3" onClick={() => window.location.reload()}>
@@ -1180,32 +1137,28 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
             </button>
           </section>
         )}
-        {loading && !apiError && (
-          <div role="status" aria-label={lang === "fr" ? "Chargement des opportunités" : "جارٍ تحميل الفرص"} className="space-y-4">
-            {[1, 2, 3].map(n => <div className="dashboard-skeleton" aria-hidden="true" key={n}><span/><span/><span/></div>)}
-          </div>
+        {loading && !apiError && (tab === "feed" || tab === "dossiers") && (
+          <BrandLoader compact label={tab === "dossiers" ? loc("Chargement de vos dossiers…", "جارٍ تحميل ملفاتك…") : loc("Chargement des opportunités…", "جارٍ تحميل الفرص…")}/>
         )}
-        {initStatus === "error" && (
+        {tab === "feed" && !apiError && initStatus === "running" && <BrandLoader compact
+          label={loc("Préparation de votre espace CapMarchés…", "جارٍ تجهيز مساحة CapMarchés الخاصة بك…")} showProgress steps={preparationSteps}/>}
+        {tab === "feed" && !apiError && initStatus === "error" && (
           <div role="alert" className="rounded-lg border border-line bg-white p-4 text-sm text-ink">
             {lang === "fr"
-              ? "La première analyse n’a pas abouti. Contactez Sou9na pour relancer la préparation."
-              : "تعذّر إتمام التحليل الأول. تواصل مع Sou9na لإعادة تشغيله."}
+              ? "La première analyse n’a pas abouti. Contactez CapMarchés pour relancer la préparation."
+              : "تعذّر إتمام التحليل الأول. تواصل مع CapMarchés لإعادة تشغيله."}
           </div>
         )}
         {tab === "feed" && !loading && !apiError && initStatus === "ready" && (
           <>
-            {catalog ? <section className={styles.hero} aria-labelledby="catalog-title">
-              <div>
-                <p className={styles.company}><DashboardIcon name="building"/> <bdi>{companyName}</bdi></p>
-                <h1 id="catalog-title">{loc("Offres analysées", "العروض المحلّلة")}</h1>
-                <p>{loc("Retrouvez les marchés étudiés pour votre entreprise.", "تصفّح الصفقات التي جرى تحليلها لشركتك.")}</p>
-              </div>
-              <Link className={styles.heroLink} href="/dashboard">{loc("Tableau de bord", "لوحة التحكم")} {arrow}</Link>
-            </section> : overviewEl}
-            {feedEl}
+            {catalog ? <><PageHeader id="catalog-title" title={loc("Opportunités", "الفرص")} icon={<DashboardIcon name="search"/>}>
+              <p>{loc("Recherchez les marchés analysés pour votre entreprise et comparez les échéances.", "ابحث عن الصفقات المحلّلة لشركتك وقارن آجالها.")}</p>
+            </PageHeader>{feedEl}</> : <DashboardOverview lang={lang} company={companyName} recommendations={relevant.slice(0, 3).map(offerRow)}
+              relevantCount={relevant.length} closings={nextClosings.map(({ offer }) => offer)} closingCount={closingWeek.length}
+              summary={overview} summaryState={overviewState}/>}
           </>
         )}
-        {tab === "dossiers" && dossiersEl}
+        {tab === "dossiers" && !loading && !apiError && dossiersEl}
         {tab === "profile" && profileEl}
         {tab === "alerts" && alertsEl}
       </main>
@@ -1214,10 +1167,13 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
       </div>
 
       {drawerEl}
+      {removeTarget && <ConfirmDialog title={loc("Retirer cette opportunité de Mes dossiers ?", "إزالة هذه الفرصة من ملفاتي؟")}
+        confirm={t("remove")} cancel={loc("Annuler", "إلغاء")} onClose={() => setRemoveTarget(null)}
+        onConfirm={() => { setRemoveTarget(null); void toggleSave(removeTarget); }}/> }
 
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-[80] bg-ink text-white px-4 py-3 rounded-md shadow-xl text-xs max-w-sm">
+        <div role="status" className={styles.toast}>
           {toast}
         </div>
       )}

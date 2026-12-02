@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { clearAuth, getAuth } from "../app/lib";
 import { loginHref } from "./session-destination";
+import type { AnalysisResult, AnalysisReview } from "./tender-analysis";
 
 // Vide = même origine (le rewrite Next /api/* -> FastAPI). En local on peut
 // aussi viser directement http://127.0.0.1:8000 via .env.local.
@@ -89,6 +90,15 @@ async function fetchFile(path: string, method: string, signal?: AbortSignal) {
 }
 
 export const api = {
+  tenderAnalysis(reference: string, lot: number, signal?: AbortSignal) {
+    return request<AnalysisResult>(`/api/tender-analysis${params({reference,lot})}`, {cache:"no-store",signal});
+  },
+  runTenderAnalysis(reference: string, lot: number, use_ai: boolean, language: "fr"|"ar") {
+    return request<AnalysisResult>("/api/tender-analysis/run", {method:"POST",body:JSON.stringify({reference,lot,use_ai,language})});
+  },
+  reviewTenderRequirement(reference: string, lot: number, source_revision: string, requirement_key: string, review: AnalysisReview) {
+    return request<AnalysisResult>("/api/tender-analysis/review", {method:"PUT",body:JSON.stringify({reference,lot,source_revision,requirement_key,...review})});
+  },
   sourceFile(reference: string, filename: string, signal?: AbortSignal) {
     return fetchFile(`/api/opportunity-archive${params({ reference, filename })}`, "POST", signal);
   },
@@ -130,8 +140,8 @@ export const api = {
     return request<{ url: string }>(`/api/opportunity-document${params({ reference })}`);
   },
 
-  opportunityDetail(reference: string) {
-    return request<OpportunityDetail>(`/api/opportunity-detail${params({ reference })}`);
+  opportunityDetail(reference: string, signal = AbortSignal.timeout(25_000)) {
+    return request<OpportunityDetail>(`/api/opportunity-detail${params({ reference })}`, { signal });
   },
 
   downloadArchive(reference: string) {
@@ -147,6 +157,7 @@ export const api = {
   dashboard(companyId?: string, date?: string) {
     return request<DashboardResponse>(
       `/api/dashboard${params({ company_id: companyId, date })}`,
+      { signal: AbortSignal.timeout(25_000) },
     );
   },
 

@@ -50,7 +50,7 @@ export default function DecisionBrief({ offer: o, lang, analysis, overview = fal
   const confidence = {faible: ar ? "منخفضة" : "faible", moyen: ar ? "متوسطة" : "moyenne", eleve: ar ? "مرتفعة" : "élevée"}[o.confidence];
   return <div className={`decision-brief ${styles.brief} ${overview ? styles.briefOverview : ""}`}>
     <section className="review-lead">
-      <div className="review-line"><span className="review-label">{ar ? "قرار Sou9na" : "Décision Sou9na"}{scope}</span>
+      <div className="review-line"><span className="review-label">{ar ? "قرار CapMarchés" : "Décision CapMarchés"}{scope}</span>
         {score != null && <span className="review-match">{ar ? "المطابقة" : "Match"} <bdi>{score}/100</bdi></span>}</div>
       <h2><span className={styles.verdictDot} data-state={state} aria-hidden="true"/>{verdictLabels[lang][state]}</h2>
       {reason && <p dir="auto">{reason}</p>}

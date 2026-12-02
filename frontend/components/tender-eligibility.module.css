@@ -1,0 +1,37 @@
+.panel { display: grid; gap: 14px; min-width: 0; padding: clamp(13px, 2vw, 21px); margin-bottom: 22px; background: white; border: 1px solid var(--cap-border); border-radius: var(--cap-radius); box-shadow: var(--cap-shadow); scroll-margin-block-start: 8rem; }
+.header, .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.header h2 { font-size: clamp(20px, 3vw, 25px); font-weight: 760; color: var(--cap-forest); }
+.header p, .toolbar label, .meta { color: var(--cap-muted); font-size: 13px; }
+.header label { min-width: 0; width: min(100%, 230px); font-size: 13px; }
+.toolbar { justify-content: flex-start; }
+.toolbar label, .form label:has(input) { display: flex; align-items: baseline; gap: 7px; }
+.toolbar input, .form input { accent-color: var(--cap-green); }
+.verdict { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 13px; padding: 14px; background: var(--cap-bg); border-radius: 9px; }
+.verdict p, .verdict small { color: var(--cap-muted); font-size: 13px; }
+.verdict dl, .dates { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; }
+.verdict dt, .dates dt { color: var(--cap-muted); }
+.verdict dd, .dates dd { color: var(--cap-forest); font-weight: 750; }
+.dates dd { display: grid; gap: 5px; }
+.risks, .group { min-width: 0; padding: 13px; border: 1px solid var(--cap-border); border-radius: 9px; }
+.risks { border-inline-start: 3px solid var(--cap-gold); }
+.risks h3, .group h3, .group summary { font-weight: 740; color: var(--cap-forest); }
+.risks ul { display: grid; gap: 8px; margin-block-start: 8px; }
+.risks li { display: grid; gap: 4px; justify-items: start; font-size: 13px; padding-block: 7px; }
+.risks li + li, .requirement + .requirement { border-block-start: 1px solid var(--cap-border); }
+.risks a { color: var(--cap-green); text-decoration: underline; }
+.requirement { display: grid; gap: 7px; padding-block: 12px; overflow-wrap: anywhere; font-size: 13px; scroll-margin-block-start: 8rem; }
+.requirement h4 { font-weight: 720; }
+.requirement header { display: flex; gap: 8px; flex-wrap: wrap; align-items: start; justify-content: space-between; }
+.requirement blockquote { white-space: pre-line; padding-inline-start: 9px; border-inline-start: 2px solid var(--cap-border); color: var(--cap-muted); }
+.review summary, .group summary { cursor: pointer; }
+.review summary { width: fit-content; font-size: 13px; font-weight: 650; color: var(--cap-green); }
+.form { display: grid; gap: 10px; margin-block-start: 8px; padding: 10px; border-radius: 8px; background: var(--cap-bg); }
+.form label { min-width: 0; display: grid; gap: 5px; }
+.form textarea { padding: 8px; border: 1px solid var(--cap-border); border-radius: 8px; }
+.form button { justify-self: start; }
+.proofs { display: grid; gap: 8px; min-width: 0; }
+.proofs legend { font-weight: 700; }
+.proofs > div { display: grid; gap: 6px; padding: 7px; border: 1px solid var(--cap-border); border-radius: 7px; }
+.proofs input[type=number] { width: 100%; border: 1px solid var(--cap-border); border-radius: 7px; background: white; padding: 7px; }
+.correction { padding: 7px; background: var(--cap-bg); }
+.evidence { font-size: 12px; color: var(--cap-muted); }

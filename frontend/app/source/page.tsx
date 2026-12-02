@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import CompanyPage from "@/components/company-page";
+import { ActionLink, PageHeader } from "@/components/cap-ui";
+import { DashboardIcon } from "@/app/dashboard/dashboard-icon";
 import styles from "@/components/tender-workspace.module.css";
 import { loginHref } from "@/lib/session-destination";
 import { api } from "@/lib/api";
@@ -77,19 +78,12 @@ export default function SourcePage() {
 
   const label = ar ? "وثيقة الصفقة" : "Pièce du dossier";
   return <CompanyPage section="offers" label={label} company={company} lang={ar ? "ar" : "fr"} onLanguage={toggleLanguage}>
-    <header className={styles.hero}>
-      <div>
-        <div className={styles.metadata}>
-          <span>{label}</span><bdi dir="ltr">{file.reference.replace(/^portal:/, "")}</bdi>
-          {file.page && <span>{ar ? "ص." : "p."} {file.page}</span>}
-        </div>
-        <h1><bdi dir="ltr">{file.filename || label}</bdi></h1>
-      </div>
-      <div className={styles.heroActions}>
+    <PageHeader title={<bdi>{file.filename || label}</bdi>} icon={<DashboardIcon name="folder"/>} action={<>
         {url && <a className={styles.download} download={file.filename} href={url}>{ar ? "تحميل الوثيقة" : "Télécharger la pièce"}</a>}
-        <Link className={styles.follow} href={file.reference ? opportunityHref(file.reference) : "/offres"}>{ar ? "العودة إلى الملف" : "Retour au dossier"}</Link>
-      </div>
-    </header>
+        <ActionLink href={file.reference ? opportunityHref(file.reference) : "/offres"}>{ar ? "العودة إلى الملف" : "Retour au dossier"}</ActionLink>
+      </>}>
+      {file.reference && <p><bdi>{file.reference.replace(/^portal:/, "")}</bdi>{file.page && <> · {ar ? "ص." : "p."} {file.page}</>}</p>}
+    </PageHeader>
     {url && pdf ? <iframe src={url} title={file.filename} className="source-preview" /> : url ?
       <p className="source-message">{ar ? "الوثيقة الأصلية جاهزة للتحميل." : "La pièce originale est prête à télécharger."}</p> :
       <section className="source-message">

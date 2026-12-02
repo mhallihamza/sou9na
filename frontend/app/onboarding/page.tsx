@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandLockup } from "@/components/capmarches-brand";
+
 // Onboarding client : le client clique le lien d'invitation (usage unique),
 // choisit son propre mot de passe, confirme son profil pré-rempli —
 // l'essai de 14 jours démarre à la confirmation. FR/AR avec bascule RTL.
@@ -33,7 +35,7 @@ const SECTOR_GROUPS = {
 
 const T: Record<"fr" | "ar", Record<string, string>> = {
   fr: {
-    title: "Bienvenue sur Sou9na",
+    title: "Bienvenue sur CapMarchés",
     subtitle: "Choisissez votre mot de passe et confirmez le profil de votre entreprise pour démarrer votre essai gratuit de 14 jours.",
     password: "Choisissez votre mot de passe *",
     passwordHint: "8 caractères minimum",
@@ -56,7 +58,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     trialNote: "Votre essai gratuit de 14 jours démarrera à la confirmation.",
   },
   ar: {
-    title: "مرحباً بك في Sou9na",
+    title: "مرحباً بك في CapMarchés",
     subtitle: "اختر كلمة المرور وأكّد ملف شركتك لبدء تجربتك المجانية لمدة 14 يوماً.",
     password: "اختر كلمة المرور *",
     passwordHint: "8 أحرف على الأقل",
@@ -215,12 +217,7 @@ function OnboardingInner() {
       <div className="max-w-2xl mx-auto space-y-5">
         <div className="flex items-center justify-between">
           <a href="/landing.html" className="flex items-center gap-2 text-lg font-bold text-ink">
-            <svg className="w-7 h-7 text-greenbrand" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-              <path d="M20 2 38 20 20 38 2 20Z" fill="currentColor" />
-              <path d="M20 10 30 20 20 30 10 20Z" fill="#f5f0e6" />
-              <path d="M20 15 25 20 20 25 15 20Z" fill="#c2603a" />
-            </svg>
-            <span className="font-display">Sou9na</span>
+            <BrandLockup/>
           </a>
           <button onClick={toggleLang} type="button"
                   className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink shadow-sm">

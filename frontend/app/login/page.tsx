@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandLockup } from "@/components/capmarches-brand";
+
 // Page de connexion — split screen premium. Auth réelle via POST /auth/login.
 // Les anciens boutons SSO / lien magique (non câblés) ont été retirés.
 
@@ -19,7 +21,7 @@ const T: Record<Lang, Record<string, string>> = {
     feature2: "Synthèse chaque matin",
     feature3: "Explication claire des exigences",
     trustText:
-      "« Sou9na nous fait gagner un temps précieux dans le tri quotidien des avis publics. »",
+      "« CapMarchés nous fait gagner un temps précieux dans le tri quotidien des avis publics. »",
     trustAuthor: "— Direction générale, PME services — Casablanca",
     secure: "Connexion sécurisée",
     titleSign: "Connexion à votre espace",
@@ -41,7 +43,7 @@ const T: Record<Lang, Record<string, string>> = {
     loginFailed: "Identifiants invalides. Veuillez réessayer.",
     missingEmail: "Veuillez saisir votre adresse e-mail professionnelle.",
     success: "Authentification réussie. Redirection en cours...",
-    supportSubject: "Demande de réinitialisation Sou9na",
+    supportSubject: "Demande de réinitialisation CapMarchés",
   },
   ar: {
     heroBadge: "استخبارات الصفقات العمومية",
@@ -51,7 +53,7 @@ const T: Record<Lang, Record<string, string>> = {
     feature1: "تصفية قطاعية دقيقة",
     feature2: "ملخص يومي صباحي",
     feature3: "شرح واضح للمتطلبات",
-    trustText: "« توفر لنا Sou9na وقتاً ثميناً في فرز الإعلانات العمومية يومياً. »",
+    trustText: "« توفر لنا CapMarchés وقتاً ثميناً في فرز الإعلانات العمومية يومياً. »",
     trustAuthor: "— الإدارة العامة، شركة خدمات — الدار البيضاء",
     secure: "اتصال آمن",
     titleSign: "تسجيل الدخول إلى فضائك",
@@ -73,7 +75,7 @@ const T: Record<Lang, Record<string, string>> = {
     loginFailed: "بيانات الاعتماد غير صحيحة. يرجى المحاولة مرة أخرى.",
     missingEmail: "يرجى إدخال بريدك الإلكتروني المهني.",
     success: "تم التحقق بنجاح. جاري التوجيه...",
-    supportSubject: "طلب إعادة تعيين كلمة المرور - Sou9na",
+    supportSubject: "طلب إعادة تعيين كلمة المرور - CapMarchés",
   },
 };
 
@@ -153,15 +155,8 @@ export default function LoginPage() {
     <div className="premium-app flex min-h-screen flex-col bg-paper text-ink">
       <header className="sticky top-0 z-30 w-full border-b border-line/70 bg-surface/90 px-5 py-3 backdrop-blur-xl sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <a href="/landing.html" className="flex items-center gap-2.5" aria-label="Sou9na">
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-greenbrand shadow-glow">
-              <svg className="h-5 w-5 text-white" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-                <path d="M20 2 38 20 20 38 2 20Z" fill="currentColor" opacity="0.95" />
-                <path d="M20 10 30 20 20 30 10 20Z" fill="#18553f" />
-                <path d="M20 15 25 20 20 25 15 20Z" fill="#f5f0e6" />
-              </svg>
-            </span>
-            <span className="font-display text-xl font-bold tracking-tight">Sou9na</span>
+          <a href="/landing.html" className="flex items-center gap-2.5" aria-label="CapMarchés">
+            <BrandLockup/>
             <span className="hidden rounded-full border border-greenbrand/20 bg-greenbg px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-greenbrand sm:inline-block">
               Espace Pro
             </span>
@@ -344,7 +339,7 @@ export default function LoginPage() {
 
       <footer className="w-full border-t border-line/70 bg-surface/70 px-6 py-4">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 text-[11px] text-muted sm:flex-row">
-          <span>© 2026 Sou9na — Service d’intelligence marchés publics.</span>
+          <span>© 2026 CapMarchés — Service d’intelligence marchés publics.</span>
           <div className="flex flex-wrap items-center justify-center gap-4">
             <a href="/landing.html#mentions" className="hover:text-ink">{t("footerPrivacy")}</a>
             <a href="/landing.html#mentions" className="hover:text-ink">{t("footerTerms")}</a>

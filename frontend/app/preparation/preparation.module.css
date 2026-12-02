@@ -6,20 +6,25 @@
   min-inline-size: 0;
 }
 .canvas h2 { margin: 0; }
-.heading {
-  background: #173e30;
-  padding: clamp(17px, 3vw, 29px);
-  border: 1px solid #235544;
-  border-radius: 14px;
-  color: white;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: 12px;
-}
-.heading > div { min-inline-size: 0; flex: 1 1 22rem; }
-.heading h1 { font-size: clamp(25px, 3vw, 36px); font-weight: 750; line-height: 1.2; }
+.workspaceActions, .libraryFilters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; align-items: start; }
+.workspaceDisclosure { background: white; border: 1px solid var(--edge); border-radius: 12px; padding: 4px 15px; scroll-margin-block-start: 170px; }
+.workspaceDisclosure > summary { cursor: pointer; padding-block: 11px; color: var(--cap-forest); font-weight: 700; }
+.workspaceDisclosure[open] { padding-block-end: 15px; }
+.workspaceDisclosure[open] > summary { margin-block-end: 8px; border-block-end: 1px solid var(--edge); }
+.libraryRow { min-inline-size: 0; border: 1px solid var(--edge); border-radius: 10px; padding: 10px 12px; }
+.librarySummary { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-block-end: 8px; }
+.librarySummary > div { flex: 1 1 min(100%, 15rem); min-inline-size: 0; overflow-wrap: anywhere; }
+.libraryRow details[open] > :not(summary) { margin-block-end: 8px; }
+.reminderGrid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 350px),1fr)); gap: 14px; align-items: start; }
+.reminderGrid article + article, .preferenceRow + .preferenceRow { margin-block-start: 8px; }
+.preferenceRow { border: 1px solid var(--cap-border); border-radius: 9px; padding-inline: 11px; }
+.preferenceRow summary { display: flex; align-items: center; gap: 8px; min-block-size: 46px; cursor: pointer; font-size: 13px; list-style: none; }
+.preferenceRow summary::-webkit-details-marker { display: none; }
+.preferenceRow summary::before { content: ""; inline-size: 7px; block-size: 7px; border: solid var(--cap-green); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+:global([dir="rtl"]) .preferenceRow summary::before { transform: rotate(135deg); }
+.preferenceRow[open] summary::before { transform: rotate(45deg); }
+.preferenceRow summary strong { flex: 1; }
+.preferenceRow[open] { padding-block-end: 12px; }
 .tenderHeader {
   padding: clamp(16px, 3vw, 28px);
   border: 1px solid var(--edge);
@@ -131,4 +136,52 @@
   .stepNav button { padding: 6px; font-size: 11px; }
   .subNav { gap: 3px; }
   .subNav button { font-size: 12px; padding-inline: 7px; }
+}
+.overview {
+  padding: clamp(16px, 3vw, 25px);
+  background: white;
+  border: 1px solid var(--edge); border-radius: 13px;
+  display: grid; gap: 16px;
+}
+.overviewHeader, .nextPriority { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.overviewHeader h2 { color: #123d30; font-size: clamp(22px, 3vw, 31px); font-weight: 760; line-height: 1.2; }
+.overviewHeader p, .nextPriority span { font-size: 12px; color: #4f675a; font-weight: 650; }
+.progressCards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.progressCards > div { background: #f5f7f5; border: 1px solid var(--edge); padding: 10px; border-radius: 9px; }
+.progressCards dt { font-size: 12px; line-height: 1.3; color: #385548; }
+.progressCards dd { font-size: 23px; color: #123d30; font-weight: 760; margin-block-start: 4px; }
+.nextPriority { padding: 12px; border: 1px solid #e8d5ab; border-inline-start: 3px solid #d5a642; border-radius: 8px; background: #fbf8ef; }
+.nextPriority > div { display: grid; gap: 3px; }
+.nextPriority strong { font-size: 15px; color: #153c2f; }
+.sectionTitle { color: #123d30; font-size: 18px; font-weight: 740; }
+.requirementGroup { padding-block-start: 8px; }
+.requirementGroup > h3 { background: #f5f7f5; padding: 8px; border-radius: 6px; color: #123d30; font-size: 13px; font-weight: 730; }
+.requirementGroup > h3 > span { margin-inline-start: 5px; font-weight: 500; }
+.requirementRow { border-block-end: 1px solid var(--edge); }
+.requirementButton { display: flex; inline-size: 100%; gap: 10px; align-items: flex-start; justify-content: space-between; text-align: start; padding: 10px 8px; min-block-size: 48px; }
+.requirementButton:hover, .requirementButton[aria-expanded=true] { background: #f5f7f5; }
+.requirementButton > span:first-child { min-inline-size: 0; overflow-wrap: anywhere; }
+.requirementButton > span:last-child { flex: 0 0 auto; }
+.requirementButton strong { display: block; font-size: 13px; color: #123d30; }
+.requirementButton small { display: block; font-size: 11px; color: #4d6257; margin-block-start: 3px; }
+.proofPanel { padding: 12px; background: #fbfcfb; border-inline-start: 2px solid #176247; overflow-wrap: anywhere; }
+.issueLink { color: #176247; text-align: start; text-decoration: underline; text-underline-offset: 3px; min-block-size: 34px; font-size: 13px; }
+.proposalGrid { display: grid; grid-template-columns: minmax(135px,.55fr) minmax(0,2fr); gap: 12px; align-items: start; }
+.proposalNav { display: grid; gap: 3px; background: #f5f7f5; padding: 4px; border-radius: 8px; }
+.proposalNav button { text-align: start; padding: 7px; min-block-size: 40px; font-size: 12px; border-radius: 5px; }
+.proposalNav button[aria-current] { background: #e8f3eb; border-inline-start: 3px solid #176247; }
+.proposalNav small { display: block; color: #4d6257; }
+.proposalBody { display: grid; min-inline-size: 0; gap: 10px; }
+.tableScroll { overflow: auto; min-inline-size: 0; border: 1px solid var(--edge); border-radius: 8px; }
+.priceTable { border-collapse: collapse; inline-size: 100%; min-inline-size: 590px; text-align: start; font-size: 12px; }
+.priceTable th,.priceTable td { padding: 9px; text-align: start; border-block-end: 1px solid var(--edge); }
+.priceTable thead { background: #f5f7f5; color: #123d30; }
+.priceTable tr[data-active=true] { background: #edf6ef; }
+@media (max-width: 690px) {
+  .stepNav { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .progressCards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .progressCards > :last-child { grid-column: 1/-1; }
+  .proposalGrid { grid-template-columns: minmax(0,1fr); }
+  .proposalNav { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .requirementButton > span:last-child { max-inline-size: 35%; }
 }

@@ -1,0 +1,15 @@
+.mark { flex: none; display: block; object-fit: contain; }
+.inverse { filter: brightness(2.05) saturate(.72); }
+.lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--cap-forest);
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 21px;
+  font-weight: 760;
+  line-height: 1;
+  letter-spacing: -.045em;
+  white-space: nowrap;
+}
+.lockup[data-inverse] { color: #fff; }
