@@ -1,9 +1,15 @@
 export type Lang = "fr" | "ar";
+export type ReviewFocus = "lot_scope" | "guarantee_limit" | "blocking" | "budget_limit" | "guarantee_document" |
+  "guarantee_profile" | "qualifications" | "technical_proof" | "quantities" | "checklist" | "prepare" | "costing";
 export type Verdict = "go" | "study" | "nogo";
-export type Status = "study" | "prep" | "submitted";
+export type Status = "study" | "prep" | "submitted" | "lost";
 
 export type CompanyProfile = {
   name: string;
+  email?: string | null;
+  phone?: string | null;
+  channel_email?: boolean;
+  channel_whatsapp?: boolean;
   sectors: string[];
   regions: string[];
   keywords: string[];
@@ -14,6 +20,25 @@ export type CompanyProfile = {
   certifications: string[];
   qualification: string | null;
   experience_years: number | null;
+  ice?: string | null;
+  rc?: string | null;
+  if_fiscal?: string | null;
+  cnss_number?: string | null;
+};
+
+export type CompanyDocumentType = "cnss" | "fiscal" | "rc" | "ice" | "qualification" |
+  "certification" | "reference" | "authority" | "financial" | "insurance" | "other";
+
+export type CompanyDocumentDetails = {
+  document_type: CompanyDocumentType;
+  issued_on: string | null;
+  expires_on: string | null;
+};
+
+export type CompanyDocument = CompanyDocumentDetails & {
+  sha256: string;
+  filename: string;
+  uploaded_at: string;
 };
 
 export type Breakdown = {
@@ -40,6 +65,12 @@ export type OpportunityLot = {
   guarantee_mad?: number | null;
   execution?: { days: number | null; label: string; starts_from?: string | null } | null;
   match_score?: number | null;
+  sector_status?: "relevant" | "outside_sector" | "unknown";
+  verdict?: Verdict;
+  decision_reason?: string;
+  documented_risks?: { field: string; text: string }[];
+  qualification_source?: { filename: string; article?: string; pages?: string | number } | null;
+  evidence_gaps?: Array<"quantities" | "checklist">;
   confidence?: string | null;
   factors?: Record<string, number | string | object>;
   budget_status?: string;
@@ -49,9 +80,22 @@ export type OpportunityLot = {
 };
 
 export type Opportunity = {
+  official_title?: string;
+  review?: {
+    focus: ReviewFocus;
+    budget_min: number | null;
+    budget_max: number | null;
+    guarantee_limit: number | null;
+    historical: boolean;
+    calculated_at?: string | null;
+    budget_status?: string | null;
+    guarantee_status?: string | null;
+    qualification_status?: string | null;
+  };
   id: string;
   source_ref: string;
   title: Record<Lang, string>;
+  card_title?: string;
   buyer: Record<Lang, string>;
   city: string;
   sector: string;
@@ -62,10 +106,14 @@ export type Opportunity = {
   publication_date?: string | null;
   amount: number | null;
   guarantee: number | null;
-  match_score: number;
+  guarantee_status?: string | null;
+  match_score: number | null;
   multi_lot?: boolean;
   lots?: OpportunityLot[];
   best_lot?: number | null;
+  budget_status?: string | null;
+  decision_reason?: string;
+  evidence_gaps?: OpportunityLot["evidence_gaps"];
   verdict: Verdict;
   risks: string[];
   reasons: string[];
@@ -84,9 +132,38 @@ export type Opportunity = {
 
 export type OpportunityAction = {
   status: "published" | "document" | "verify" | "decision" | "risk" | "recommendation";
+  category?: string;
+  lot?: number | null;
   title: string;
   action: string;
   excerpt?: string;
+  article_count?: number | null;
+  reference_requirement?: {
+    minimum_count: number;
+    estimate_percent: number;
+    public_issuer: boolean;
+    details_required: boolean;
+  };
+  technical_delivery?: {
+    office: boolean;
+    at_opening: boolean;
+    sealed: boolean;
+    per_article: boolean;
+    marking_details: boolean;
+    office_receipt: boolean;
+    prior_working_day: boolean;
+  } | null;
+  delivery_notice?: { office_address?: string; planning_date?: string };
+  electronic_submission?: { signature: boolean; receipt: boolean };
+  penalty?: {
+    daily_rate: number | null;
+    daily_unit: "‰" | "%" | null;
+    cap_percent: number | null;
+    calendar_days: boolean;
+    contract_amount: boolean;
+    global_delay_only: boolean;
+    termination_at_cap: boolean;
+  };
   source: {
     reference: string;
     url?: string | null;
@@ -101,6 +178,7 @@ export type OpportunityDetail = {
   date: string;
   opportunity: Opportunity;
   analysis: {
+    priority_source?: { filename?: string | null; article?: string | null; pages?: string | number | null } | null;
     summary: string;
     recommendations: string[];
     advice: string;
@@ -149,7 +227,7 @@ export type DashboardResponse = {
     email: string;
     canaux_optin?: Record<string, boolean>;
   };
-  profile: { name: string; sector: string; region: string };
+  profile: { name: string; sector: string; region: string; missing?: Record<"qualifications" | "budget" | "guarantee", boolean> };
   stats: {
     total: number;
     go: number;

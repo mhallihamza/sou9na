@@ -25,7 +25,7 @@ Chaque gabarit déclare :
 from dataclasses import dataclass, field
 from typing import Literal
 
-Appelant = Literal["CONCIERGE", "COMPAGNON"]
+Appelant = Literal["CONCIERGE", "COMPAGNON", "PREPARATION"]
 Canal = Literal["whatsapp", "email"]
 
 
@@ -53,6 +53,22 @@ _VARS_RAPPORT = ("nom_client", "periode", "nb_appels_offres", "lien_dashboard")
 # --- Registre des gabarits autorisés (whitelist) -------------------------
 
 GABARITS: dict[str, Gabarit] = {
+    "preparation_demande_prix_fr": Gabarit(
+        "preparation_demande_prix_fr", ("sujet", "corps_html"), "Demande de prix",
+        appelants=("PREPARATION",), canaux=("email",), langue="fr",
+    ),
+    "preparation_demande_prix_ar": Gabarit(
+        "preparation_demande_prix_ar", ("sujet", "corps_html"), "طلب عرض أسعار",
+        appelants=("PREPARATION",), canaux=("email",), langue="ar",
+    ),
+    "preparation_alertes_email_fr": Gabarit("preparation_alertes_email_fr", ("sujet","corps_html"),
+        "Rappels de préparation", appelants=("PREPARATION",), canaux=("email",)),
+    "preparation_alertes_email_ar": Gabarit("preparation_alertes_email_ar", ("sujet","corps_html"),
+        "تذكيرات التحضير", appelants=("PREPARATION",), canaux=("email",), langue="ar"),
+    "preparation_alertes_wa_fr": Gabarit("preparation_alertes_wa_fr", ("nb_alertes","lien_dashboard"),
+        "Rappels de préparation", appelants=("PREPARATION",), canaux=("whatsapp",)),
+    "preparation_alertes_wa_ar": Gabarit("preparation_alertes_wa_ar", ("nb_alertes","lien_dashboard"),
+        "تذكيرات التحضير", appelants=("PREPARATION",), canaux=("whatsapp",), langue="ar"),
     # --- noms officiels (brief §3.1) ---
     "digest": Gabarit(
         nom="digest",
@@ -60,6 +76,13 @@ GABARITS: dict[str, Gabarit] = {
         canaux=("whatsapp", "email"),
         variables=_VARS_DIGEST,
         description="Résumé quotidien des appels d'offres pertinents pour un client (COMPAGNON, WhatsApp principal + email de secours).",
+    ),
+    "digest_decisions": Gabarit(
+        nom="digest_decisions",
+        appelants=("COMPAGNON",),
+        canaux=("whatsapp",),
+        variables=("jour", "nom_client", "a_preparer", "a_etudier", "a_ecarter", "priorite", "lien_dashboard"),
+        description="Synthèse WhatsApp des décisions, avec le dossier à examiner en priorité.",
     ),
     "conversation": Gabarit(
         nom="conversation",

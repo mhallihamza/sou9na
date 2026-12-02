@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, COMPANY_ID } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { ChatResponse, Lang } from "@/lib/types";
 
 type Message = {
@@ -9,6 +9,7 @@ type Message = {
   texte: string;
   citation?: ChatResponse["citation"];
   hitl?: boolean;
+  preparation?: { url: string; label: string };
 };
 
 const SUGGESTIONS: Record<Lang, string[]> = {
@@ -28,7 +29,7 @@ const SUGGESTIONS: Record<Lang, string[]> = {
 
 const LABELS: Record<Lang, Record<string, string>> = {
   fr: {
-    title: "Concierge Sou9na",
+    title: "Concierge CapMarchés",
     subtitle: "Réponses traçables, sans hallucination",
     placeholder: "Posez votre question…",
     send: "Envoyer",
@@ -59,7 +60,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
 
 export default function ChatPanel({
   lang = "fr",
-  companyId = COMPANY_ID,
+  companyId,
 }: {
   lang?: Lang;
   companyId?: string;
@@ -92,6 +93,9 @@ export default function ChatPanel({
           texte: reponse.texte,
           citation: reponse.citation,
           hitl: reponse.hitl,
+          preparation: typeof reponse.donnees?.preparation_url === "string" && reponse.donnees.preparation_url.startsWith("/preparation?")
+            && typeof reponse.donnees.preparation_label === "string"
+            ? {url:reponse.donnees.preparation_url,label:reponse.donnees.preparation_label} : undefined,
         },
       ]);
     } catch {
@@ -105,11 +109,11 @@ export default function ChatPanel({
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-[70] flex flex-col items-end gap-3">
+    <div className="concierge-widget" dir={lang === "ar" ? "rtl" : "ltr"}>
       {open && (
         <section
           dir={lang === "ar" ? "rtl" : "ltr"}
-          className="flex h-[min(70vh,620px)] w-[min(92vw,420px)] flex-col overflow-hidden rounded-lg border border-line bg-white shadow-2xl"
+          className="concierge-panel flex h-[min(70dvh,620px)] w-[min(92vw,420px)] flex-col overflow-hidden rounded-lg border border-line bg-white shadow-2xl"
           aria-label={t.title}
         >
           <header className="flex items-center gap-3 border-b border-line bg-ink px-4 py-3 text-white">
@@ -144,6 +148,8 @@ export default function ChatPanel({
                   }`}
                 >
                   {m.texte}
+                  {m.preparation && <a className="mt-2 inline-flex min-h-11 items-center rounded border border-line px-2 font-bold text-greenbrand"
+                    href={m.preparation.url}>{m.preparation.label}</a>}
                   {m.hitl && (
                     <div className="mt-2 inline-block rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                       ⚠ {t.hitl}
@@ -208,11 +214,12 @@ export default function ChatPanel({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 rounded-full bg-greenbrand px-4 py-3 text-xs font-bold text-white shadow-xl transition hover:bg-[#18553f]"
+        className="concierge-trigger flex items-center gap-2 rounded-full bg-greenbrand px-4 py-3 text-xs font-bold text-white shadow-xl transition hover:bg-[#18553f]"
         aria-label={open ? t.close : t.open}
+        aria-expanded={open}
       >
-        <span className="text-base">✦</span>
-        {open ? t.close : t.title}
+        <span className="text-base" aria-hidden="true">{open ? "×" : "✦"}</span>
+        <span className="concierge-caption">{open ? t.close : t.title}</span>
       </button>
     </div>
   );

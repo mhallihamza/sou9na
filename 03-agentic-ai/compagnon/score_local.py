@@ -26,8 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "02-backend"))
 sys.path.insert(0, str(ROOT / "04-langgraph"))
-from inspecteur.tender_lots import extract_lots, is_multi_lot  # noqa: E402
+from inspecteur.tender_lots import extract_lots, is_multi_lot, repair_stored_guarantee  # noqa: E402
 from lot_finance import guarantee_financial_status, lot_financial_status  # noqa: E402
+from opportunity_requirements import decision_evidence, folded  # noqa: E402
 _env = ROOT / "02-backend" / ".env"
 for _l in (_env.read_text(encoding="utf-8").splitlines() if _env.is_file() else ()):
     _l = _l.strip()
@@ -36,7 +37,7 @@ for _l in (_env.read_text(encoding="utf-8").splitlines() if _env.is_file() else 
         os.environ.setdefault(k.strip(), v.strip())
 
 DOMAIN_ALIASES = {
-    "it": ["informatique", "logiciel", "progiciel", "cybersécurité", "télécom",
+    "it": ["informatique", "logiciel", "progiciel", "ordinateur", "serveur informatique", "routeur", "cybersécurité", "télécom",
            "système d’information", "hébergement cloud", "fibre optique"],
     "btp": ["travaux", "construction", "rehabilitation", "réhabilitation",
             "batiment", "bâtiment", "architecture", "genie civil", "génie civil",
@@ -111,7 +112,8 @@ def load_company(cur, company_id: str) -> dict | None:
     statuts = [s.strip() for s in
                os.getenv("SOU9NA_COMPANY_STATUSES", "actif,essai").split(",")
                if s.strip()] or ["actif"]
-    cur.execute("""SELECT p.*, c.max_guarantee, c.budget_min, c.budget_max
+    cur.execute("""SELECT p.*, c.max_guarantee, c.budget_min, c.budget_max,
+                          c.qualification, c.certifications
                    FROM company_matching_profiles p JOIN companies c USING (company_id)
                    WHERE p.company_id = %s AND p.statut = ANY(%s)""",
                 (company_id, statuts))
@@ -120,7 +122,7 @@ def load_company(cur, company_id: str) -> dict | None:
     return dict(zip(cols, row)) if row else None
 
 
-def load_tenders(cur, collect_date: str, all_open: bool = False) -> list[dict]:
+def load_tenders(cur, collect_date: str, all_open: bool = False, reference: str | None = None) -> list[dict]:
     """Tenders à scorer.
 
     `all_open=True` sert au rattrapage d'une entreprise inscrite en cours de
@@ -153,23 +155,48 @@ def load_tenders(cur, collect_date: str, all_open: bool = False) -> list[dict]:
     if not all_open:
         sql += ' AND date_collecte = %s'
         params += (collect_date,)
+    if reference is not None:
+        sql += " AND t.reference = %s"
+        params += (reference,)
     cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-    pending = {row["reference"]: row for row in rows if not row.get("lot_details") and is_multi_lot(row)}
-    keys = list(pending)
+    by_reference = {row["reference"]: row for row in rows}
+    keys = list(by_reference)
     for start in range(0, len(keys), 35):
         refs = keys[start:start + 35]
         documents = {ref: [] for ref in refs}
         cur.execute("""
-            SELECT reference, id, filename, extracted_text FROM tender_documents
-            WHERE reference = ANY(%s) AND statut IN ('extracted', 'ready')
-              AND extracted_text IS NOT NULL ORDER BY id
+            SELECT d.reference, d.id, d.filename, d.doc_type,
+                   COALESCE(NULLIF(btrim(d.extracted_text), ''), (
+                       SELECT string_agg(concat_ws(E'\\n', s.titre, s.texte), E'\\n' ORDER BY s.id)
+                       FROM cps_sections s WHERE s.document_id = d.id
+                   ))
+            FROM tender_documents d
+            WHERE d.reference = ANY(%s) AND (
+                d.statut IN ('extracted', 'ready') OR d.doc_type = 'ADDITIF'
+                OR d.filename ~* '(additif|rectificatif)'
+                OR EXISTS (SELECT 1 FROM cps_sections s WHERE s.document_id = d.id)
+            ) ORDER BY d.id
         """, (refs,))
-        for reference, document_id, filename, text in cur.fetchall():
-            documents[reference].append({"id": document_id, "filename": filename, "extracted_text": text})
+        for reference, document_id, filename, doc_type, text in cur.fetchall():
+            documents[reference].append({"id": document_id, "filename": filename, "doc_type": doc_type,
+                                         "extracted_text": text})
         for reference in refs:
-            pending[reference]["lot_details"] = extract_lots(pending[reference], documents[reference])
+            tender = by_reference[reference]
+            tender["_document_summary"] = {"has_doc": True, "nb_documents": sum(
+                bool(doc.get("extracted_text")) for doc in documents[reference]
+            )}
+            multi_lot = is_multi_lot(tender)
+            if multi_lot and not tender.get("lot_details"):
+                tender["lot_details"] = extract_lots(tender, documents[reference])
+            tender["_decision_evidence"] = decision_evidence({
+                "source_ref": tender.get("reference_officielle") or reference,
+                "url": tender.get("source_url"),
+                "opportunity_type": "bon_commande" if tender.get("offer_type") == "bon_de_commande" else "appel_offres",
+                "multi_lot": multi_lot,
+                "lots": as_list(tender.get("lot_details")),
+            }, documents[reference])
     return rows
 
 
@@ -197,50 +224,88 @@ def as_dict(v) -> dict:
 
 
 def _confidence(tender: dict) -> tuple[str, dict]:
-    """Niveau de preuve documentaire — jamais deviné à partir du seul titre.
-
-    `eleve` exige caution ET budget explicites, sans erreur d'enrichissement.
-    Sans preuve, le score est plafonné et le GO reste impossible côté JUGE.
-    """
+    """Niveau de preuve documentaire utilisé pour plafonner le Match."""
     extraction = as_dict(tender.get("extraction"))
     signaux = as_list(extraction.get("signals"))
+    evidence = tender.get("_scope_evidence")
+    missing = [field for field in ("quantities", "checklist") if evidence is not None and not evidence.get(field)]
     if tender.get("_lot_scope"):
-        if all(tender.get(field) is not None for field in ("montant_mad", "caution_mad", "delai_jours")):
+        if not missing and all(tender.get(field) is not None for field in ("montant_mad", "caution_mad", "delai_jours")):
             return "eleve", {"reason": "conditions_du_lot_documentees", "signals": signaux}
-        return ("moyen" if signaux else "faible"), {"reason": "conditions_du_lot_partielles", "signals": signaux}
+        return ("moyen" if signaux else "faible"), {"reason": "conditions_du_lot_partielles", "signals": signaux, "missing": missing}
     caution = extraction.get("caution_mad") or None
     budget = extraction.get("budget_mad") or tender.get("montant_mad") or None
     erreur = extraction.get("error") or tender.get("enrich_error") or None
 
-    if caution and budget and not erreur:
+    if (caution or _known_guarantee(tender) == 0) and budget and not erreur and not missing:
         return "eleve", {"reason": "caution_et_budget", "signals": sorted(map(str, signaux))}
     if caution or budget or extraction.get("penalties"):
-        return "moyen", {"reason": "signal_partiel", "signals": sorted(map(str, signaux))}
-    return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux))}
+        return "moyen", {"reason": "signal_partiel", "signals": sorted(map(str, signaux)), "missing": missing}
+    return "faible", {"reason": "donnees_manquantes", "signals": sorted(map(str, signaux)), "missing": missing}
 
 
-VERSION = "2.4.0-local"
+VERSION = "2.7.0-local"
+
+
+def _known_guarantee(tender):
+    amount = tender.get("caution_mad")
+    try:
+        amount = float(amount) if amount is not None else None
+    except (ValueError, TypeError):
+        return None
+    if amount is not None and amount > 0:
+        return amount
+    extraction = as_dict(tender.get("extraction"))
+    if amount == 0 and (tender.get("_lot_scope") or extraction.get("guarantee_not_required") is True):
+        return 0
+    return None
+
+
+def _qualification_points(company, requirements, complete):
+    def code(value):
+        return re.sub(r"\s+", "", folded(str(value)))
+
+    declared = {code(value) for value in (
+        as_list(company.get("qualifications")) + as_list(company.get("certifications"))
+        + re.split(r"[,;\n]", company.get("qualification") or "")
+    ) if str(value).strip()}
+    expected = {code(value): value for value in requirements}
+    missing = [expected[key] for key in sorted(expected.keys() - declared)]
+    if not complete:
+        if declared and missing:
+            return 0, "missing", missing
+        return 0, "document_unknown", []
+    if not expected or not missing:
+        return 15, "covered", []
+    if not declared:
+        return 0, "profile_unknown", missing
+    return (7 if len(missing) < len(expected) else 0), "missing", missing
 
 
 def score_lots(tender: dict, company: dict) -> list[dict]:
     assessments = []
+    has_sector = _normalize_domain(company.get("secteur")) not in {"", "autre"}
     for lot in as_list(tender.get("lot_details")):
         if not isinstance(lot, dict):
             continue
+        lot = repair_stored_guarantee(lot)
         amount = lot.get("estimate_mad")
         guarantee = lot.get("guarantee_mad")
         duration = (lot.get("execution") or {}).get("days")
-        scope = lot.get("title")
+        evidence = tender.get("_decision_evidence", {}).get(lot["number"], {})
+        title = lot.get("title")
+        scope = " ".join(filter(None, (title, evidence.get("scope_text"))))
         signals = [key for key, value in (("budget", amount), ("caution", guarantee), ("delai", duration))
                    if value is not None]
         assessed = _score_single({
             **tender, "_lot_scope": True, "objet": scope, "secteur": "",
             "montant_mad": amount, "caution_mad": guarantee, "delai_jours": duration,
-            "qualifications_exigees": [], "extraction": {"signals": signals},
-        }, company) if scope else None
+            "_scope_evidence": evidence, "extraction": {"signals": signals},
+        }, company) if scope and has_sector else None
         assessments.append({
             **lot,
-            "match_score": assessed["match_total"] if assessed else (0 if scope else None),
+            "match_score": assessed["match_total"] if assessed else None,
+            "sector_status": "relevant" if assessed else "outside_sector" if scope and has_sector else "unknown",
             "factors": assessed["composantes"] if assessed else {},
             "confidence": assessed["composantes"]["confiance"] if assessed else None,
             **lot_financial_status(lot, company),
@@ -251,8 +316,10 @@ def score_lots(tender: dict, company: dict) -> list[dict]:
 def score(tender: dict, company: dict) -> dict | None:
     lots = score_lots(tender, company)
     if len(lots) < 2:
-        return None if is_multi_lot(tender) else _score_single(tender, company)
-    candidates = [lot for lot in lots if lot["match_score"] and lot["factors"]]
+        evidence_by_lot = tender.get("_decision_evidence", {})
+        evidence = evidence_by_lot.get(None) or next(iter(evidence_by_lot.values()), None)
+        return None if is_multi_lot(tender) else _score_single({**tender, "_scope_evidence": evidence}, company)
+    candidates = [lot for lot in lots if lot["match_score"] is not None]
     if not candidates:
         return None
     best = max(candidates, key=lambda lot: lot["match_score"])
@@ -269,25 +336,24 @@ def _score_single(tender: dict, company: dict) -> dict | None:
         return None
 
     try:
-        cap = float((company.get("budget_max") if tender.get("_lot_scope") else None)
-                    or company.get("capacite_mad") or 0)
+        maximum = company.get("budget_max")
+        cap = float(maximum if maximum is not None else company.get("capacite_mad") or 0)
         mont = float(tender.get("montant_mad") or 0)
-        caution_mad = float(tender.get("caution_mad") or 0)
         delai = int(tender.get("delai_jours") or 0)
     except (ValueError, TypeError):
-        cap = mont = caution_mad = 0.0
+        cap = mont = 0.0
         delai = 0
 
     # Domaine déjà filtré en amont : socle constant, pas une preuve.
     secteur = 25
     region = 15 if tender.get("region") == company.get("region") else 0
 
-    budget_min = float(company.get("budget_min") or 0) if tender.get("_lot_scope") else 0
-    if mont <= 0 or (tender.get("_lot_scope") and not cap and not budget_min):
+    budget_min = float(company.get("budget_min") or 0)
+    if mont <= 0 or (maximum is None and not cap and not budget_min):
         capacite = 10          # montant non déclaré → neutre, pas 20
     elif mont < budget_min:
         capacite = 0
-    elif cap >= mont or (tender.get("_lot_scope") and not cap):
+    elif cap >= mont or (maximum is None and not cap):
         capacite = 20
     elif cap >= mont * 0.8:
         capacite = 14
@@ -296,35 +362,22 @@ def _score_single(tender: dict, company: dict) -> dict | None:
     else:
         capacite = 0
 
-    if delai >= 60:
-        delai_pts = 10
-    elif delai >= 30:
-        delai_pts = 6
-    elif delai > 0:
-        delai_pts = 2
-    else:
-        delai_pts = 3          # non renseigné → neutre
+    # Disponibilité de la durée officielle. La capacité de livraison dépend du fournisseur.
+    delai_pts = 10 if delai > 0 else 3
 
-    known_caution = caution_mad if caution_mad > 0 or (
-        tender.get("_lot_scope") and tender.get("caution_mad") == 0
-    ) else None
+    known_caution = _known_guarantee(tender)
     caution_status = guarantee_financial_status(known_caution, company.get("max_guarantee"))
     caution_pts = {"within": 10, "not_required": 10, "above": 0}.get(caution_status, 5)
 
-    req = set(map(str, as_list(tender.get("qualifications_exigees"))))
-    ent = set(map(str, as_list(company.get("qualifications"))))
-    if not req:
-        qualifications = 0     # aucune preuve → 0, plafond réel 85/100
-        qual_source = "non_renseigne"
-    elif req.issubset(ent):
-        qualifications = 15
-        qual_source = "tender_metadata"
-    elif req.intersection(ent):
-        qualifications = 7
-        qual_source = "tender_metadata_partiel"
-    else:
-        qualifications = 0
-        qual_source = "tender_metadata"
+    evidence = tender.get("_scope_evidence")
+    req = as_list(tender.get("qualifications_exigees")) if evidence is None else evidence["qualification_keys"]
+    complete = bool(req) if evidence is None else evidence["qualification_complete"]
+    qualifications, qual_status, qual_missing = _qualification_points(company, req, complete)
+    if qual_status == "document_unknown":
+        if (evidence or {}).get("qualification_references"):
+            qual_status = "references_required"
+        elif (evidence or {}).get("qualification_manual"):
+            qual_status = "technical_required"
 
     historique = 5
     for h in as_list(company.get("historique")):
@@ -348,8 +401,12 @@ def _score_single(tender: dict, company: dict) -> dict | None:
         }[caution_status]
         pertes.append(f"caution: {motif} (−{10 - caution_pts})")
     if delai_pts < 10:
-        pertes.append(f"delai: tendu (−{10 - delai_pts})")
-    if qualifications == 0:
+        pertes.append(f"delai: durée non établie (−{10 - delai_pts})")
+    if qual_status == "references_required":
+        pertes.append("qualifications: attestations de référence exigées, justificatifs à rapprocher")
+    elif qual_status == "technical_required":
+        pertes.append("qualifications: dossier technique demandé, contrôle des moyens après constitution")
+    elif qualifications == 0:
         pertes.append("qualifications: non renseignées ou manquantes (−15)")
     elif qualifications < 15:
         pertes.append("qualifications: partiellement couvertes (−8)")
@@ -372,7 +429,10 @@ def _score_single(tender: dict, company: dict) -> dict | None:
             "secteur": secteur, "region": region, "capacite": capacite,
             "caution": caution_pts, "delai": delai_pts,
             "qualifications": qualifications, "historique": historique,
-            "qualifications_source": qual_source,
+            "qualification_check": {"status": qual_status, "missing": qual_missing,
+                                    "required": req, "sources": (evidence or {}).get("qualification_sources", [])},
+            "guarantee_status": caution_status,
+            "budget_status": lot_financial_status({"estimate_mad": mont or None}, company)["budget_status"],
             "confiance": confiance,
             "confiance_detail": confiance_detail,
         },
@@ -382,17 +442,19 @@ def _score_single(tender: dict, company: dict) -> dict | None:
 
 
 def run_scoring(company_id: str, collect_date: str,
-                all_open: bool = False) -> dict:
+                all_open: bool = False, *, publish_verdicts: bool = False,
+                reference: str | None = None) -> dict:
     """Outil interne COMPAGNON : score déterministe + écriture idempotente."""
     import psycopg
 
     conn = psycopg.connect(os.environ["DATABASE_URL"], prepare_threshold=None)
     try:
         with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (company_id,))
             company = load_company(cur, company_id)
             if not company:
                 raise RuntimeError(f"entreprise {company_id} introuvable ou inactive")
-            tenders = load_tenders(cur, collect_date, all_open=all_open)
+            tenders = load_tenders(cur, collect_date, all_open=all_open, reference=reference)
             scores = []
             for tender in tenders:
                 resultat = score(tender, company)
@@ -404,25 +466,41 @@ def run_scoring(company_id: str, collect_date: str,
             # verrait deux scores par référence et écraserait le verdict 2 fois.
             cur.execute("""
                 DELETE FROM scores
-                WHERE company_id = %s AND calcule_le::date = %s
+                WHERE company_id = %s AND (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s
                   AND algo_version <> %s
-            """, (company_id, collect_date, version))
+                  AND reference = ANY(%s)
+            """, (company_id, collect_date, version, [t["reference"] for t in tenders]))
+            if all_open:
+                cur.execute("""
+                    DELETE FROM scores
+                    WHERE company_id = %s AND reference = ANY(%s)
+                      AND NOT (reference = ANY(%s))
+                """, (company_id, [t["reference"] for t in tenders],
+                      [item["reference"] for item in scores]))
 
             inserted = 0
             for item in scores:
                 cur.execute("""
                     INSERT INTO scores
-                      (reference, company_id, match_total, composantes, points_perdus, algo_version)
-                    VALUES (%s,%s,%s,%s,%s,%s)
+                      (reference, company_id, match_total, composantes, points_perdus, algo_version, calcule_le)
+                    VALUES (%s,%s,%s,%s,%s,%s,statement_timestamp())
                     ON CONFLICT (company_id, reference, algo_version) DO UPDATE SET
                       match_total = EXCLUDED.match_total,
                       composantes = EXCLUDED.composantes,
                       points_perdus = EXCLUDED.points_perdus,
-                      calcule_le = now()
+                      calcule_le = EXCLUDED.calcule_le
+                    RETURNING calcule_le
                 """, (item["reference"], item["company_id"], item["match_total"],
                       json.dumps(item["composantes"]), json.dumps(item["points_perdus"]),
                       item["algo_version"]))
+                item["calcule_le"] = cur.fetchone()[0]
                 inserted += 1
+            verdicts = None
+            if publish_verdicts and scores:
+                import juge
+
+                verdicts = juge.juger(collect_date, company_id,
+                                      snapshot=(scores, tenders, company), connection=conn)
             conn.commit()
 
             cur.execute("SELECT count(*) FROM scores")
@@ -436,6 +514,7 @@ def run_scoring(company_id: str, collect_date: str,
         "tenders_lus": len(tenders),
         "total_scores_db": total_scores,
         "algo_version": VERSION,
+        "verdicts": verdicts,
         "source": "local_fallback",
     }
 

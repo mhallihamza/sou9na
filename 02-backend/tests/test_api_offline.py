@@ -4,6 +4,7 @@
 # =====================================================================
 import hashlib
 import hmac
+import time
 
 from fastapi.testclient import TestClient
 
@@ -57,6 +58,36 @@ def test_auth_required_on_admin_endpoints():
     assert client.get("/stats").status_code == 401
     assert client.get("/observability").status_code == 401
     assert client.post("/run").status_code == 401
+
+
+def test_suspended_company_cannot_reuse_its_session(monkeypatch):
+    import api
+
+    company_id = "e765be5a-dbc1-41a6-98f0-dc97a7e426a1"
+    monkeypatch.setattr(api.db, "get_company", lambda _id: {"id": company_id, "status": "suspended"})
+    token = api._sign({"role": "entreprise", "company_id": company_id, "exp": time.time() + 60})
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/dashboard", headers=headers).status_code == 403
+    assert client.get("/api/profile", headers=headers).status_code == 403
+    assert client.get("/api/preparation/overview", headers=headers).status_code == 403
+    assert client.get("/api/tender-analysis", params={"reference":"QA/2026","lot":0},headers=headers).status_code == 403
+
+
+def test_tender_score_filter_stays_in_the_signed_company(monkeypatch):
+    import api
+
+    company_id = "e765be5a-dbc1-41a6-98f0-dc97a7e426a1"
+    scope = "tenant-matching-key"
+    monkeypatch.setattr(api.db, "get_company", lambda _id: {"id": company_id, "company_id": scope, "status": "active"})
+    filters = []
+    monkeypatch.setattr(api.db, "tenders_list", lambda **kw: filters.append(kw) or [])
+    monkeypatch.setattr(api.db, "tenders_count", lambda **_kw: 0)
+    token = api._sign({"role": "entreprise", "company_id": company_id, "exp": time.time() + 60})
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/tenders", params={"company_id": "another", "min_score": 50}, headers=headers).status_code == 403
+    assert client.get("/tenders", params={"min_score": 50, "max_score": 80}, headers=headers).status_code == 200
+    assert [item["company_id"] for item in filters] == [scope]
+    assert client.get("/tenders", params={"min_score": 80, "max_score": 50}, headers=headers).status_code == 422
 
 
 def test_login_invalid(monkeypatch):

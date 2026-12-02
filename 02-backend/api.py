@@ -10,18 +10,27 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
+import re
+import secrets
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
@@ -31,22 +40,45 @@ from app.tools import emailer, seed_data, whatsapp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "04-langgraph" / "inspecteur"))
 
+from immediate_pipeline import calculer_maintenant, recalculer_decisions
 from dashboard_api import routeur as dashboard_router
 from daily_jobs import enqueue, list_companies as list_daily_companies, mark_init
-from immediate_pipeline import calculer_maintenant
 
 app = FastAPI(title="Soukna Workflow API", version="1.1.0")
+
+_logger = logging.getLogger(__name__)
+
+
+def _debug_errors() -> bool:
+    """Détails d'erreur exposés au client uniquement en mode debug explicite."""
+    return os.getenv("SOU9NA_DEBUG", os.getenv("DEBUG", "")).strip().lower() in {
+        "1", "true", "yes", "oui",
+    }
+
+
+def _is_production() -> bool:
+    env = (os.getenv("SOU9NA_ENV") or os.getenv("APP_ENV")
+           or os.getenv("ENV") or "").strip().lower()
+    return env in {"production", "prod"}
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    """500 JSON avec en-têtes CORS (ExceptionMiddleware est DANS le
-    middleware CORS) : le navigateur voit la vraie erreur au lieu d'un
-    blocage CORS trompeur quand une requête crash."""
-    return JSONResponse(
-        status_code=500,
-        content={"detail": f"erreur serveur : {type(exc).__name__}: {str(exc)[:200]}"},
+    """500 générique (CORS conservé) : le détail reste côté serveur.
+
+    Un request_id permet de rapprocher la réponse client du log serveur.
+    Les détails ne sont renvoyés que si un flag DEBUG-like est activé.
+    """
+    request_id = uuid.uuid4().hex
+    _logger.error(
+        "Unhandled error request_id=%s path=%s: %s: %s",
+        request_id, request.url.path, type(exc).__name__, exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
     )
+    contenu: dict[str, Any] = {"detail": "Internal server error", "request_id": request_id}
+    if _debug_errors():
+        contenu["detail"] = f"erreur serveur : {type(exc).__name__}: {str(exc)[:200]}"
+    return JSONResponse(status_code=500, content=contenu)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -56,6 +88,14 @@ app.add_middleware(
 )
 
 app.include_router(dashboard_router)
+
+from bidprep_api import router as preparation_router  # noqa: E402
+
+app.include_router(preparation_router)
+
+from tender_analysis_api import router as tender_analysis_router  # noqa: E402
+
+app.include_router(tender_analysis_router)
 
 GRAPH = build_graph()
 
@@ -81,7 +121,7 @@ def startup() -> None:
             print("[soukna] source historique enregistrée dans le registre")
         # Seed du compte admin en base (table users) si vide : les
         # credentials dashboard vivent en DB, l'env ne sert qu'au bootstrap.
-        if db.count_users() == 0:
+        if config.ADMIN_PASSWORD and config.ADMIN_PASSWORD != "admin123" and db.count_users() == 0:
             db.create_user(
                 config.ADMIN_USERNAME,
                 _hash_password(config.ADMIN_PASSWORD),
@@ -111,7 +151,7 @@ def _verify(token: str) -> dict[str, Any] | None:
             return None
         padding = "=" * (-len(b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(b64 + padding))
-        if float(payload.get("exp", 0)) < time.time():
+        if not isinstance(payload, dict) or not float(payload.get("exp", 0)) > time.time():
             return None
         return payload
     except (ValueError, KeyError, TypeError):
@@ -139,9 +179,16 @@ def require_admin(payload: dict[str, Any] = Depends(_check)) -> dict[str, Any]:
 def require_entreprise(payload: dict[str, Any] = Depends(_check)) -> dict[str, Any]:
     if payload.get("role") != "entreprise":
         raise HTTPException(403, "Réservé au rôle entreprise")
-    company = db.get_company(payload.get("company_id", ""))
+    company_id = payload.get("company_id")
+    if not isinstance(company_id, str) or not company_id:
+        raise HTTPException(401, "Entreprise introuvable")
+    company = db.get_company(company_id)
     if not company:
         raise HTTPException(401, "Entreprise introuvable")
+    if company.get("status") == "suspended":
+        raise HTTPException(403, "Compte entreprise indisponible")
+    if payload.get("account_version", 0) != company.get("account_session_version", 0):
+        raise HTTPException(401, "Session expirée")
     return company
 
 
@@ -169,7 +216,7 @@ def _password_matches(password: str, encoded: str | None) -> bool:
 
 
 def _public_company(company: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in company.items() if k != "password_hash"}
+    return {k: v for k, v in company.items() if k not in {"password_hash", "account_session_version"}}
 
 
 class LoginBody(BaseModel):
@@ -230,6 +277,38 @@ class CompanyPDF(BaseModel):
     content_base64: str = Field(max_length=2_796_204)
 
 
+class CompanyDocumentDetails(BaseModel):
+    document_type: Literal["cnss", "fiscal", "rc", "ice", "qualification", "certification",
+                           "reference", "authority", "financial", "insurance", "other"]
+    issued_on: date | None = None
+    expires_on: date | None = None
+
+
+class CompanyDocumentUpload(CompanyPDF, CompanyDocumentDetails):
+    pass
+
+
+COMPANY_DOCUMENT_FIELDS = "sha256, filename, document_type, issued_on, expires_on, uploaded_at"
+COMPANY_DOCUMENT_HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def _validate_company_document_dates(details: CompanyDocumentDetails) -> None:
+    if details.issued_on and details.expires_on and details.expires_on < details.issued_on:
+        raise HTTPException(422, "La date d’expiration précède la date de délivrance.")
+
+
+def _decode_company_pdf(document: CompanyPDF) -> tuple[str, str, bytes]:
+    filename = document.filename.strip()
+    try:
+        pdf = base64.b64decode(document.content_base64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "Fichier PDF invalide.") from exc
+    if (not filename.lower().endswith(".pdf") or not pdf.startswith(b"%PDF-")
+            or len(pdf) > 2_097_152 or any(c in filename for c in "/\\") or not filename.isprintable()):
+        raise HTTPException(422, "Chaque pièce doit être un PDF de 2 Mio maximum.")
+    return hashlib.sha256(pdf).hexdigest(), filename, pdf
+
+
 class OnboardingBody(BaseModel):
     password: str
     company_name: str
@@ -272,9 +351,10 @@ class ProfilePatch(BaseModel):
     qualification: str | None = None
     experience_years: int | None = None
     references_projets: list[dict[str, Any]] | None = None
-    ice: str | None = None
-    rc: str | None = None
-    if_fiscal: str | None = None
+    ice: str | None = Field(default=None, max_length=32)
+    rc: str | None = Field(default=None, max_length=64)
+    if_fiscal: str | None = Field(default=None, max_length=32)
+    cnss_number: str | None = Field(default=None, max_length=32)
     website: str | None = None
     linkedin: str | None = None
     prefers_types: list[str] | None = None
@@ -346,34 +426,38 @@ def _activer_matching(company: dict[str, Any], body: OnboardingBody) -> str:
 def login(body: LoginBody) -> dict[str, Any]:
     exp = time.time() + config.TOKEN_TTL_HOURS * 3600
     # Le formulaire n'a qu'un champ : username sert aussi d'email entreprise.
-    email = body.email or body.username
+    email = (body.email or body.username or "").strip()
 
     # 1) Users dashboard (table users, rôles en base).
     if email:
-        user = db.get_user_by_email(email)
+        user = db.get_user_by_email(email) or (db.get_user_by_email(email.lower()) if email != email.lower() else None)
         if user and _password_matches(body.password, user.get("password_hash")):
-            role = user.get("role", "admin")
+            role = user.get("role")
+            if role not in {"admin", "entreprise"} or (role == "admin" and body.password == "admin123"):
+                raise HTTPException(403, "Compte indisponible")
             claims = {"role": role, "sub": email, "exp": exp}
             if role == "entreprise":
                 companies = db.query(
-                    "SELECT id, status FROM companies WHERE lower(email) = %s",
+                    "SELECT * FROM companies WHERE lower(email) = %s",
                     (email.strip().lower(),),
                 )
                 if len(companies) != 1 or companies[0]["status"] == "suspended":
                     raise HTTPException(403, "Compte entreprise indisponible")
                 claims["company_id"] = str(companies[0]["id"])
+                claims["account_version"] = companies[0].get("account_session_version", 0)
             return {"token": _sign(claims), "role": role}
 
     # 2) Repli admin via .env (bootstrap avant premier seed).
-    if body.username and body.username == config.ADMIN_USERNAME \
+    if config.ADMIN_PASSWORD and config.ADMIN_PASSWORD != "admin123" \
+            and body.username and body.username == config.ADMIN_USERNAME \
             and body.password == config.ADMIN_PASSWORD:
         return {"token": _sign({"role": "admin", "sub": body.username, "exp": exp}),
                 "role": "admin"}
 
     # 3) Entreprises (table companies).
     if email:
-        rows = db.query("SELECT * FROM companies WHERE email = %s", (email,))
-        if rows and _password_matches(body.password, rows[0].get("password_hash")):
+        rows = db.query("SELECT * FROM companies WHERE lower(email) = %s", (email.lower(),))
+        if len(rows) == 1 and _password_matches(body.password, rows[0].get("password_hash")):
             company = rows[0]
             if company.get("status") == "suspended":
                 raise HTTPException(403, "Compte suspendu — contactez Soukna")
@@ -382,6 +466,7 @@ def login(body: LoginBody) -> dict[str, Any]:
                     "role": "entreprise",
                     "sub": email,
                     "company_id": str(company["id"]),
+                    "account_version": company.get("account_session_version", 0),
                     "exp": exp,
                 }),
                 "role": "entreprise",
@@ -456,15 +541,24 @@ async def process_incoming(msg: dict[str, str]) -> None:
             pass
 
 
+_WEBHOOK_SECRET_WARNED = False
+
+
 def _verify_meta_signature(raw_body: bytes, signature_header: str | None) -> bool:
     """Vérifie X-Hub-Signature-256 (Meta signe le corps brut avec l'App Secret).
 
-    Retourne True si la signature est valide OU si WHATSAPP_APP_SECRET
-    est vide (mode dev local) ; False si le secret est configuré et la
-    signature absente/mismatch.
+    Secret vide : toléré hors production (avec un avertissement unique),
+    refusé en production. Sinon, signature absente/invalide => False.
     """
+    global _WEBHOOK_SECRET_WARNED
     secret = config.WHATSAPP_APP_SECRET
     if not secret:
+        if _is_production():
+            return False
+        if not _WEBHOOK_SECRET_WARNED:
+            print("[webhook] WARN WHATSAPP_APP_SECRET absent : signature non vérifiée "
+                  "(dev local uniquement)", flush=True)
+            _WEBHOOK_SECRET_WARNED = True
         return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False
@@ -658,6 +752,7 @@ async def run_pipeline_endpoint(_user: dict[str, Any] = Depends(require_admin)) 
     return await _execute_pipeline()
 
 
+@app.get("/api/sectors", include_in_schema=False)
 @app.get("/sectors")
 def list_sectors() -> list[dict[str, Any]]:
     """Référentiel secteurs FR/AR (public : utilisé par l'onboarding)."""
@@ -675,14 +770,202 @@ def health() -> dict[str, str]:
 
 @app.get("/api/profile", include_in_schema=False)
 @app.get("/profile")
-def get_profile(company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+def get_profile(response: Response, company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
     return _public_company(company)
+
+
+class AccountPassword(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+
+
+class AccountCredentials(AccountPassword):
+    phone: str | None = Field(default=None, max_length=40)
+    new_password: str | None = Field(default=None, min_length=12, max_length=256)
+
+
+class AccountEmail(AccountPassword):
+    email: str = Field(max_length=254)
+    language: Literal["fr", "ar"] = "fr"
+
+
+class AccountEmailCode(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class DigestChannels(BaseModel):
+    channel_email: bool
+    channel_whatsapp: bool
+
+
+@app.exception_handler(RequestValidationError)
+async def validate_account_request(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/account/"):
+        return JSONResponse(status_code=422, content={"detail": "Vérifiez les champs du formulaire."})
+    return await request_validation_exception_handler(request, exc)
+
+
+@contextmanager
+def _locked_account(company: dict[str, Any]):
+    conn = db.connect()
+    try:
+        with conn.transaction():
+            row = conn.execute("SELECT * FROM companies WHERE id=%s FOR UPDATE", (company["id"],)).fetchone()
+            if (not row or row["status"] == "suspended" or
+                    row.get("account_session_version", 0) != company.get("account_session_version", 0)):
+                raise HTTPException(401, "Session expirée")
+            yield conn, row
+    finally:
+        db.putconn(conn)
+
+
+def _account_user(conn, account):
+    if not account.get("email"):
+        return None
+    users = conn.execute("SELECT * FROM users WHERE lower(email)=%s FOR UPDATE",
+                         (account["email"].lower(),)).fetchall()
+    if len(users) > 1 or (users and users[0]["role"] != "entreprise"):
+        raise HTTPException(409, "Identité du compte ambiguë.")
+    return users[0] if users else None
+
+
+def _confirm_account_password(conn, account, password):
+    user = _account_user(conn, account)
+    if not _password_matches(password, (user or account).get("password_hash")):
+        raise HTTPException(403, "Mot de passe actuel incorrect.")
+    return user
+
+
+def _account_phone(value: str) -> str | None:
+    phone = re.sub(r"[\s().-]", "", value)
+    if not phone:
+        return None
+    if phone.startswith("00"):
+        phone = "+" + phone[2:]
+    elif re.fullmatch(r"0[5-7][0-9]{8}", phone):
+        phone = "+212" + phone[1:]
+    elif re.fullmatch(r"212[0-9]{9}", phone):
+        phone = "+" + phone
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+        raise HTTPException(422, "Numéro invalide. Utilisez le format international +212…")
+    return phone
+
+
+@app.patch("/api/account/credentials")
+def update_account_credentials(body: AccountCredentials, company: dict[str, Any] = Depends(require_entreprise)):
+    phone = _account_phone(body.phone) if body.phone is not None else None
+    if body.new_password is not None and body.new_password == body.current_password:
+        raise HTTPException(422, "Choisissez un nouveau mot de passe différent.")
+    try:
+        with _locked_account(company) as (conn, account):
+            user = _confirm_account_password(conn, account, body.current_password)
+            account_id = account["id"]
+            if body.phone is not None and phone != account.get("phone"):
+                if phone:
+                    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"company-phone:{phone}",))
+                    taken = conn.execute("""SELECT 1 FROM companies WHERE id<>%s
+                        AND regexp_replace(phone,'[^0-9]','','g')=ANY(%s) LIMIT 1""",
+                        (account_id, [phone[1:], "00"+phone[1:], *(["0"+phone[4:]] if phone.startswith("+212") else [])])).fetchone()
+                    if taken:
+                        raise HTTPException(409, "Ce numéro est déjà utilisé.")
+                conn.execute("UPDATE companies SET phone=%s, channel_whatsapp=false WHERE id=%s", (phone, account_id))
+            if body.new_password is not None:
+                digest = _hash_new_password(body.new_password)
+                if user:
+                    conn.execute("UPDATE users SET password_hash=%s WHERE id=%s", (digest, user["id"]))
+                conn.execute("""UPDATE companies SET password_hash=%s,
+                                account_session_version=account_session_version+1 WHERE id=%s""",
+                             (None if user else digest, account_id))
+                conn.execute("DELETE FROM company_email_changes WHERE company_id=%s", (account_id,))
+            return {"sign_in_required": body.new_password is not None}
+    except UniqueViolation as exc:
+        raise HTTPException(409, "Ce numéro est déjà utilisé.") from exc
+
+
+def _email_change_proof(company_id, email: str, code: str) -> str:
+    return hmac.new(config.AUTH_SECRET.encode(), f"email-change:{company_id}:{email}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _check_email_available(conn, account_id, email):
+    taken = conn.execute("""SELECT 1 FROM companies WHERE lower(email)=%s AND id<>%s
+                         UNION ALL SELECT 1 FROM users WHERE lower(email)=%s LIMIT 1""",
+                         (email, account_id, email)).fetchone()
+    if taken:
+        raise HTTPException(409, "Cette adresse est déjà utilisée.")
+
+
+@app.post("/api/account/email/request")
+def request_account_email(body: AccountEmail, company: dict[str, Any] = Depends(require_entreprise)):
+    email = body.email.strip().lower()
+    if not re.fullmatch(r"[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+", email):
+        raise HTTPException(422, "Adresse électronique invalide.")
+    code = f"{secrets.randbelow(1000000):06}"
+    with _locked_account(company) as (conn, account):
+        account_id = account["id"]
+        existing = conn.execute("""SELECT 1 FROM company_email_changes WHERE company_id=%s
+                                   AND requested_at > now()-interval '1 minute'""", (account_id,)).fetchone()
+        if existing:
+            raise HTTPException(429, "Patientez une minute avant de demander un autre code.")
+        _confirm_account_password(conn, account, body.current_password)
+        if email == (account.get("email") or "").lower():
+            raise HTTPException(422, "Cette adresse est déjà utilisée pour votre compte.")
+        _check_email_available(conn, account_id, email)
+        conn.execute("""INSERT INTO company_email_changes(company_id,email,proof,expires_at)
+                      VALUES(%s,%s,%s,now()+interval '10 minutes')
+                      ON CONFLICT(company_id) DO UPDATE SET email=excluded.email,proof=excluded.proof,
+                      expires_at=excluded.expires_at,requested_at=now(),attempts=0""",
+                     (account_id, email, _email_change_proof(account_id, email, code)))
+    ar = body.language == "ar"
+    ok, _ = emailer.send_email(email, "CapMarchés — رمز تأكيد البريد" if ar else "CapMarchés — Confirmation de votre adresse",
+                              f"رمز التأكيد: {code}. صالح لعشر دقائق." if ar else f"Votre code de confirmation est {code}. Il expire dans 10 minutes.")
+    if not ok:
+        raise HTTPException(503, "Impossible d’envoyer le code. Réessayez dans une minute.")
+    return {"email": email}
+
+
+@app.post("/api/account/email/confirm")
+def confirm_account_email(body: AccountEmailCode, company: dict[str, Any] = Depends(require_entreprise)):
+    try:
+        with _locked_account(company) as (conn, account):
+            account_id = account["id"]
+            pending = conn.execute("""SELECT email,proof FROM company_email_changes WHERE company_id=%s
+                                     AND expires_at>now() AND attempts<5""", (account_id,)).fetchone()
+            if not pending:
+                raise HTTPException(422, "Code expiré ou nombre maximal d’essais atteint.")
+            email = pending["email"]
+            valid = hmac.compare_digest(pending["proof"], _email_change_proof(account_id, email, body.code))
+            if valid:
+                _check_email_available(conn, account_id, email)
+                user = _account_user(conn, account)
+                if user:
+                    conn.execute("UPDATE users SET email=%s WHERE id=%s", (email, user["id"]))
+                conn.execute("""UPDATE companies SET email=%s,channel_email=false,
+                              account_session_version=account_session_version+1 WHERE id=%s""", (email, account_id))
+                conn.execute("DELETE FROM company_email_changes WHERE company_id=%s", (account_id,))
+            else:
+                conn.execute("UPDATE company_email_changes SET attempts=attempts+1 WHERE company_id=%s", (account_id,))
+    except UniqueViolation as exc:
+        raise HTTPException(409, "Cette adresse est déjà utilisée.") from exc
+    if not valid:
+        raise HTTPException(422, "Code incorrect.")
+    return {"sign_in_required": True}
+
+
+@app.put("/api/account/digest-channels")
+def update_digest_channels(body: DigestChannels, company: dict[str, Any] = Depends(require_entreprise)):
+    with _locked_account(company) as (conn, account):
+        if (body.channel_email and not account.get("email")) or (body.channel_whatsapp and not account.get("phone")):
+            raise HTTPException(422, "Ajoutez les coordonnées du canal avant de l’activer.")
+        conn.execute("UPDATE companies SET channel_email=%s,channel_whatsapp=%s WHERE id=%s",
+                     (body.channel_email, body.channel_whatsapp, account["id"]))
+    return body
 
 
 @app.patch("/api/profile", include_in_schema=False)
 @app.patch("/profile")
-def patch_profile(patch: ProfilePatch,
+def patch_profile(patch: ProfilePatch, response: Response,
                   company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
     company_id = str(company["id"])
     if any(v is not None for v in (patch.name, patch.sectors, patch.keywords,
                                    patch.regions, patch.size, patch.alert_min_score)):
@@ -707,7 +990,97 @@ def patch_profile(patch: ProfilePatch,
     ext.update({key: getattr(patch, key) for key in db.PROFILE_NULLABLE_FIELDS & patch.model_fields_set})
     if ext:
         db.update_company_profile_ext(company_id, ext)
-    return _public_company(db.get_company(company_id) or company)
+    saved = db.get_company(company_id) or company
+    matching_fields = {"sectors", "regions", "budget_min", "budget_max", "max_guarantee",
+                       "qualification", "certifications"}
+    if saved.get("matching_enabled") and matching_fields.intersection(patch.model_fields_set):
+        try:
+            recalculer_decisions(saved["company_id"], datetime.now(ZoneInfo("Africa/Casablanca")).date().isoformat())
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Profile matching refresh failed for %s", company_id)
+            raise HTTPException(503, "Profil enregistré. Le recalcul des décisions a échoué. Réessayez d’enregistrer.") from exc
+    return _public_company(saved)
+
+
+@app.get("/api/profile/documents")
+def list_profile_documents(response: Response,
+                           company: dict[str, Any] = Depends(require_entreprise)) -> list[dict[str, Any]]:
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return db.query(
+        f"""SELECT {COMPANY_DOCUMENT_FIELDS} FROM public.company_documents
+            WHERE company_id = %s ORDER BY uploaded_at DESC, sha256""",
+        (str(company["id"]),),
+    )
+
+
+@app.post("/api/profile/documents", status_code=201)
+def upload_profile_document(body: CompanyDocumentUpload, response: Response,
+                            company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    from bidprep_api import existing_vault_document, lock_company, tenant
+
+    _validate_company_document_dates(body)
+    digest, filename, pdf = _decode_company_pdf(body)
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        if (conn.execute("SELECT to_regclass('bidprep.document_versions') AS table_name").fetchone()["table_name"]
+                and existing_vault_document(conn, cid, digest)):
+            raise HTTPException(409, "Ce fichier figure déjà dans votre coffre-fort et apparaît dans le profil.")
+        saved = conn.execute(f"""INSERT INTO public.company_documents
+                (company_id, sha256, filename, pdf, document_type, issued_on, expires_on)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (company_id, sha256) DO NOTHING
+            RETURNING {COMPANY_DOCUMENT_FIELDS}""",
+            (cid, digest, filename, pdf, body.document_type, body.issued_on, body.expires_on)).fetchone()
+    if not saved:
+        raise HTTPException(409, "Ce PDF est déjà déposé. Modifiez sa catégorie ou ses dates dans la liste.")
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return saved
+
+
+@app.patch("/api/profile/documents/{digest}")
+def update_profile_document(digest: str, body: CompanyDocumentDetails, response: Response,
+                            company: dict[str, Any] = Depends(require_entreprise)) -> dict[str, Any]:
+    _validate_company_document_dates(body)
+    rows = db.query(
+        f"""UPDATE public.company_documents
+            SET document_type = %s, issued_on = %s, expires_on = %s
+            WHERE company_id = %s AND sha256 = %s RETURNING {COMPANY_DOCUMENT_FIELDS}""",
+        (body.document_type, body.issued_on, body.expires_on, str(company["id"]), digest),
+    )
+    if not rows:
+        raise HTTPException(404, "Pièce introuvable.")
+    response.headers.update(COMPANY_DOCUMENT_HEADERS)
+    return rows[0]
+
+
+@app.get("/api/profile/documents/{digest}")
+def download_profile_document(digest: str, company: dict[str, Any] = Depends(require_entreprise)) -> Response:
+    rows = db.query(
+        "SELECT filename, pdf FROM public.company_documents WHERE company_id = %s AND sha256 = %s",
+        (str(company["id"]), digest),
+    )
+    if not rows:
+        raise HTTPException(404, "Pièce introuvable.")
+    return Response(
+        content=bytes(rows[0]["pdf"]),
+        media_type="application/pdf",
+        headers={
+            **COMPANY_DOCUMENT_HEADERS,
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(rows[0]['filename'], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.delete("/api/profile/documents/{digest}", status_code=204)
+def delete_profile_document(digest: str, company: dict[str, Any] = Depends(require_entreprise)) -> Response:
+    if not db.execute(
+        "DELETE FROM public.company_documents WHERE company_id = %s AND sha256 = %s",
+        (str(company["id"]), digest),
+    ):
+        raise HTTPException(404, "Pièce introuvable.")
+    return Response(status_code=204, headers=COMPANY_DOCUMENT_HEADERS)
 
 
 @app.get("/opportunities")
@@ -747,6 +1120,14 @@ def get_tenders(
     offset: int = Query(0, ge=0),
     _payload: dict[str, Any] = Depends(_check),
 ) -> dict[str, Any]:
+    if _payload.get("role") != "admin":
+        company = require_entreprise(_payload)
+        scope = str(company.get("company_id") or company["id"])
+        if company_id is not None and company_id != scope:
+            raise HTTPException(403, "Accès refusé à cette entreprise")
+        company_id = scope
+    if min_score is not None and max_score is not None and min_score > max_score:
+        raise HTTPException(422, "Le score minimal dépasse le score maximal")
     filtres = dict(sector=sector, region=region, statut=statut,
                    offer_type=offer_type, min_amount=min_amount, q=q,
                    date_from=date_from, date_to=date_to, min_score=min_score,
@@ -1425,17 +1806,7 @@ def onboarding_confirm(token: str, body: OnboardingBody,
         raise HTTPException(409, "Un compte existe déjà pour cet email.")
     if len(body.keywords) > 15:
         raise HTTPException(422, "15 mots-clés maximum.")
-    pieces = []
-    for document in body.company_documents:
-        filename = document.filename.strip()
-        try:
-            pdf = base64.b64decode(document.content_base64, validate=True)
-        except (ValueError, binascii.Error) as exc:
-            raise HTTPException(422, "Fichier PDF invalide.") from exc
-        if (not filename.lower().endswith(".pdf") or not pdf.startswith(b"%PDF-")
-                or len(pdf) > 2_097_152 or any(c in filename for c in "/\\\x00")):
-            raise HTTPException(422, "Chaque pièce doit être un PDF de 2 Mio maximum.")
-        pieces.append((hashlib.sha256(pdf).hexdigest(), filename, pdf))
+    pieces = [_decode_company_pdf(document) for document in body.company_documents]
     if pieces and not db.query("SELECT to_regclass('public.company_documents') AS table_name")[0]["table_name"]:
         raise HTTPException(503, "Le dépôt de pièces est temporairement indisponible.")
     lang = "ar" if body.lang == "ar" else "fr"

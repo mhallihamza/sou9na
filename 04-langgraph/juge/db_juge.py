@@ -40,9 +40,11 @@ _CACHE: dict[str, Any] = {}
 def scores_for_date(date: str, company: str | None = None) -> list[dict[str, Any]]:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT company_id, reference, match_total, composantes, algo_version "
-            "FROM scores WHERE calcule_le::date = %s"
-            + (" AND company_id = %s" if company else ""),
+            "SELECT DISTINCT ON (company_id, reference) company_id, reference, match_total, "
+            "composantes, algo_version, calcule_le FROM scores "
+            "WHERE (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s"
+            + (" AND company_id = %s" if company else "")
+            + " ORDER BY company_id, reference, calcule_le DESC",
             (date, company) if company else (date,),
         )
         return cur.fetchall()
@@ -107,42 +109,53 @@ def tender_by_reference(reference: str) -> dict[str, Any] | None:
 def entreprise_by_id(company_id: str) -> dict[str, Any] | None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""
-            SELECT p.*, c.max_guarantee
+            SELECT p.*, c.max_guarantee, c.budget_max
             FROM company_matching_profiles p LEFT JOIN companies c USING (company_id)
             WHERE p.company_id = %s
         """, (company_id,))
         return cur.fetchone()
 
 
-def write_verdicts(rows: list[dict[str, Any]]) -> None:
-    """Use one fresh connection and an atomic transaction for each verdict batch."""
+def write_verdicts(rows: list[dict[str, Any]], *, connection=None) -> None:
+    """Publish each verdict against the exact score it evaluated."""
     if not rows:
+        return
+    if connection is None:
+        with get_conn() as conn:
+            write_verdicts(rows, connection=conn)
         return
     payloads = [
         {
             "company_id": row["company_id"],
             "reference": row["reference"],
             "verdict": row["verdict"],
+            "score_timestamp": row.get("score_timestamp"),
+            "score_version": row.get("score_version"),
             "controles": json.dumps(row["controles"]),
             "justifications": json.dumps(row["justifications"]),
             "risques": json.dumps(row["risques_a_verifier"]),
         }
         for row in rows
     ]
-    with get_conn() as conn, conn.cursor() as cur:
+    with connection.cursor() as cur:
         cur.executemany(
             """
             INSERT INTO verdicts
               (company_id, reference, verdict, controles, justifications, risques_a_verifier, rendu_le)
-            VALUES
-              (%(company_id)s, %(reference)s, %(verdict)s, %(controles)s::jsonb,
-               %(justifications)s::jsonb, %(risques)s::jsonb, now())
+            SELECT %(company_id)s, %(reference)s, %(verdict)s, %(controles)s::jsonb,
+                   %(justifications)s::jsonb, %(risques)s::jsonb, %(score_timestamp)s::timestamptz
+            WHERE EXISTS (
+                SELECT 1 FROM scores
+                WHERE company_id = %(company_id)s AND reference = %(reference)s
+                  AND algo_version = %(score_version)s AND calcule_le = %(score_timestamp)s
+            )
             ON CONFLICT (company_id, reference) DO UPDATE SET
               verdict = EXCLUDED.verdict,
               controles = EXCLUDED.controles,
               justifications = EXCLUDED.justifications,
               risques_a_verifier = EXCLUDED.risques_a_verifier,
-              rendu_le = now()
+              rendu_le = EXCLUDED.rendu_le
+            WHERE verdicts.rendu_le <= %(score_timestamp)s
             """,
             payloads,
         )

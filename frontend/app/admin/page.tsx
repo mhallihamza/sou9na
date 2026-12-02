@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandMark } from "@/components/capmarches-brand";
+
 // Console d'administration — port du mockup admin (Finances & Abonnés,
 // Observabilité Agents & IA, Requêtes & Erreurs Pipeline) sur l'API réelle.
 // Bilingue FR/AR avec bascule RTL.
@@ -228,7 +230,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     lastRun: "Dernier run pipeline",
     logout: "Déconnexion",
     loading: "Initialisation de la console d'administration…",
-    footer: "© 2026 Sou9na — Console d'administration · Intelligence des marchés publics",
+    footer: "© 2026 CapMarchés — Console d'administration · Intelligence des marchés publics",
   },
   ar: {
     subtitle: "الإشراف المالي والمشتركون وقياس وكلاء الذكاء الاصطناعي",
@@ -334,7 +336,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     lastRun: "آخر تشغيل للمسار",
     logout: "تسجيل الخروج",
     loading: "جارٍ تهيئة لوحة الإدارة…",
-    footer: "© 2026 Sou9na — لوحة الإدارة · ذكاء طلبات العروض العمومية",
+    footer: "© 2026 CapMarchés — لوحة الإدارة · ذكاء طلبات العروض العمومية",
   },
 };
 
@@ -554,23 +556,23 @@ export default function AdminPage() {
   const maxAvg = Math.max(0.001, ...(summary?.agents || []).map((a) => Number(a.avg_s) || 0));
 
   const headerEl = (
-    <header className="sticky top-0 z-40 bg-[#f5f0e6ed] backdrop-blur-md border-b border-[#dcd6cb] px-4 lg:px-8 py-3">
-      <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-ink text-white flex items-center justify-center font-bold font-display text-lg">SK</div>
+    <header className="sm:sticky top-0 z-40 bg-white border-b border-line px-4 lg:px-8 py-3">
+      <div className="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <BrandMark/>
           <div>
-            <h1 className="font-display font-bold text-base text-ink leading-none">Sou9na Administration &amp; Observabilité</h1>
+            <h1 className="font-display font-bold text-base text-ink leading-none">CapMarchés Administration &amp; Observabilité</h1>
             <div className="text-[11px] text-muted mt-0.5">{t("subtitle")}</div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <a href="/admin/attente"
              className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all flex items-center gap-1.5">
-            📋 Liste d&apos;attente
+            Liste d&apos;attente
           </a>
           <a href="/admin/tenders"
              className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all flex items-center gap-1.5">
-            📦 Appels d&apos;offres
+            Appels d&apos;offres
           </a>
           <button onClick={runPipeline} disabled={busy}
                   className="bg-greenbrand hover:bg-[#18553f] text-white px-3 py-1.5 rounded-md text-xs font-bold transition-all disabled:opacity-60">
@@ -578,9 +580,9 @@ export default function AdminPage() {
           </button>
           <button onClick={toggleLang} type="button"
                   className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all">
-            🌐 <span>{lang === "fr" ? "العربية" : "Français"}</span>
+            <span>{lang === "fr" ? "العربية" : "Français"}</span>
           </button>
-          <div className="flex items-center gap-2 pl-3 border-l border-line">
+          <div className="flex items-center gap-2 ps-3 border-s border-line">
             <div className="w-7 h-7 rounded-full bg-terra text-white flex items-center justify-center font-bold text-xs">AD</div>
             <button onClick={() => { clearAuth(); window.location.href = "/login"; }}
                     className="text-[11px] font-semibold text-muted hover:text-redbrand">
@@ -631,7 +633,7 @@ export default function AdminPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white border border-line rounded-lg p-5 shadow-sm space-y-4">
+        <div className="min-w-0 lg:col-span-2 bg-white border border-line rounded-lg p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display font-bold text-base text-ink">{t("subHeader")}</h3>
             <span className="text-xs text-muted">{t("liveUpdate")}</span>

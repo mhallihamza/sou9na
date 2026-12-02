@@ -96,7 +96,8 @@ def test_caution_single_lot_uses_guarantee_limit(monkeypatch, plafond, expected)
     verdict = ecrits[0]
     assert verdict["controles"]["caution_vs_capacite"] == expected
     caution = next(item for item in verdict["justifications"] if item.get("kind") == "provisional_guarantee")
-    assert "10,000 MAD" in caution["constat"] and "600,000 MAD" not in caution["constat"]
+    message = " ".join(caution["constat"].split())
+    assert "10 000 MAD" in message and "600 000 MAD" not in message
 
 
 @pytest.mark.parametrize("valeur", [0, None, ABSENT])

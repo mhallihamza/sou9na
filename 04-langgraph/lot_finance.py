@@ -1,5 +1,7 @@
 """Compare published lot amounts with the independently declared company limits."""
 
+from currency import format_mad
+
 
 def guarantee_financial_status(amount, limit):
     if amount is None:
@@ -17,11 +19,11 @@ def guarantee_summary(amount, limit):
         return "Montant du cautionnement provisoire non établi."
     if status == "not_required":
         return "Cautionnement provisoire non exigé."
-    label = f"Cautionnement provisoire de {amount:,.0f} MAD"
+    label = f"Cautionnement provisoire de {format_mad(amount)}"
     if status == "capacity_unknown":
         return f"{label}. Plafond de cautionnement de l’entreprise non renseigné."
     position = "dans" if status == "within" else "au-dessus de"
-    return f"{label}, {position} votre plafond de cautionnement de {limit:,.0f} MAD."
+    return f"{label}, {position} votre plafond de cautionnement de {format_mad(limit)}."
 
 
 def lot_financial_status(lot, company):

@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandLockup } from "@/components/capmarches-brand";
+
 // Onboarding client : le client clique le lien d'invitation (usage unique),
 // choisit son propre mot de passe, confirme son profil pré-rempli —
 // l'essai de 14 jours démarre à la confirmation. FR/AR avec bascule RTL.
@@ -31,21 +33,9 @@ const SECTOR_GROUPS = {
   technique: { fr: "Technique", ar: "التقنيات" },
 };
 
-function encodePdf(file: File): Promise<{ filename: string; content_base64: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve({
-      filename: file.name,
-      content_base64: String(reader.result).split(",", 2)[1],
-    });
-    reader.readAsDataURL(file);
-  });
-}
-
 const T: Record<"fr" | "ar", Record<string, string>> = {
   fr: {
-    title: "Bienvenue sur Sou9na",
+    title: "Bienvenue sur CapMarchés",
     subtitle: "Choisissez votre mot de passe et confirmez le profil de votre entreprise pour démarrer votre essai gratuit de 14 jours.",
     password: "Choisissez votre mot de passe *",
     passwordHint: "8 caractères minimum",
@@ -68,7 +58,7 @@ const T: Record<"fr" | "ar", Record<string, string>> = {
     trialNote: "Votre essai gratuit de 14 jours démarrera à la confirmation.",
   },
   ar: {
-    title: "مرحباً بك في Sou9na",
+    title: "مرحباً بك في CapMarchés",
     subtitle: "اختر كلمة المرور وأكّد ملف شركتك لبدء تجربتك المجانية لمدة 14 يوماً.",
     password: "اختر كلمة المرور *",
     passwordHint: "8 أحرف على الأقل",
@@ -113,7 +103,6 @@ function OnboardingInner() {
   const [budgetMax, setBudgetMax] = useState("");
   const [maxGuarantee, setMaxGuarantee] = useState("");
   const [certs, setCerts] = useState("");
-  const [pdfs, setPdfs] = useState<File[]>([]);
   const [qualif, setQualif] = useState("");
   const [expYears, setExpYears] = useState("");
   const [size, setSize] = useState("pme");
@@ -177,16 +166,8 @@ function OnboardingInner() {
     setError("");
     if (password.length < 8) { setError(t("pwdShort")); return; }
     if (password !== confirm) { setError(t("pwdMismatch")); return; }
-    if (pdfs.length > 3 || pdfs.some(file =>
-      !file.name.toLowerCase().endsWith(".pdf") || file.size > 2_097_152
-    )) {
-      setError(lang === "ar" ? "أضف حتى 3 ملفات PDF، بحجم 2 ميغابايت لكل ملف."
-        : "Ajoutez jusqu’à 3 PDF de 2 Mio chacun.");
-      return;
-    }
     setBusy(true);
     try {
-      const companyDocuments = await Promise.all(pdfs.map(encodePdf));
       const r = await fetch(`${API_URL}/onboarding/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -197,7 +178,6 @@ function OnboardingInner() {
           budget_max: budgetMax ? Number(budgetMax) : null,
           max_guarantee: maxGuarantee === "" ? null : Number(maxGuarantee),
           certifications: certs.split(",").map((x) => x.trim()).filter(Boolean),
-          company_documents: companyDocuments,
           qualification: qualif || null,
           experience_years: expYears ? parseInt(expYears, 10) : null,
         }),
@@ -237,12 +217,7 @@ function OnboardingInner() {
       <div className="max-w-2xl mx-auto space-y-5">
         <div className="flex items-center justify-between">
           <a href="/landing.html" className="flex items-center gap-2 text-lg font-bold text-ink">
-            <svg className="w-7 h-7 text-greenbrand" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-              <path d="M20 2 38 20 20 38 2 20Z" fill="currentColor" />
-              <path d="M20 10 30 20 20 30 10 20Z" fill="#f5f0e6" />
-              <path d="M20 15 25 20 20 25 15 20Z" fill="#c2603a" />
-            </svg>
-            <span className="font-display">Sou9na</span>
+            <BrandLockup/>
           </a>
           <button onClick={toggleLang} type="button"
                   className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink shadow-sm">
@@ -398,15 +373,9 @@ function OnboardingInner() {
                     <input value={certs} onChange={(e) => setCerts(e.target.value)} placeholder="ISO 9001, ISO 14001"
                            className="mt-1 w-full bg-paper/40 border border-line rounded-lg px-3 py-2.5 text-xs text-ink" />
                   </label>
-                  <label className="block text-xs font-bold text-ink sm:col-span-2">
-                    {lang === "ar" ? "شهادات ووثائق الشركة (اختياري)" : "Certificats et justificatifs (facultatif)"}
-                    <span className="block mt-1 text-muted font-normal">
-                      {lang === "ar" ? "حتى 3 ملفات PDF، 2 ميغابايت لكل ملف." : "Jusqu’à 3 PDF de 2 Mio chacun."}
-                    </span>
-                    <input type="file" accept=".pdf,application/pdf" multiple
-                           onChange={(e) => setPdfs(Array.from(e.target.files ?? []))}
-                           className="mt-1 block w-full text-xs text-ink" />
-                  </label>
+                  <p className="text-xs text-muted sm:col-span-2">{lang === "ar"
+                    ? "بعد فتح حسابك، يمكنك رفع الشهادات والوثائق من الخزنة."
+                    : "Après l’ouverture de votre compte, déposez vos certificats et justificatifs dans le coffre-fort."}</p>
                   <label className="block text-xs font-bold text-ink">
                     {lang === "ar" ? "التصنيف" : "Qualification / classement"}
                     <input value={qualif} onChange={(e) => setQualif(e.target.value)} placeholder="Classe II — Travaux publics"

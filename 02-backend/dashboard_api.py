@@ -6,45 +6,43 @@ import os
 import re
 import sys
 import uuid
+from datetime import date as _date, datetime as _datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.errors import UniqueViolation
+from pydantic import BaseModel
 
 from chat import repondre
 from daily_jobs import enqueue, mark_init
 import db_cps
 from app.tools.storage import sign_download
+from app.config import APP_URL
 
 from canaux_locaux import trace  # noqa: E402
-from bid_decision import build_bid_actions
+from bid_decision import build_bid_actions, format_mad, historical_reason, lot_risks, review_focus
 from lot_finance import guarantee_financial_status, guarantee_summary, lot_financial_status
 from opportunity_actions import build_actions
-from opportunity_archive import load_dce_zip
-from opportunity_title import display_title
-from inspecteur.tender_lots import is_multi_lot
+from opportunity_archive import load_dce_piece, load_dce_zip
+from opportunity_title import display_title, short_title
+from inspecteur.tender_lots import is_multi_lot, repair_stored_guarantee
 
 routeur = APIRouter(prefix="/api")
 _bearer = HTTPBearer(auto_error=False)
+_utc = timezone.utc
 
 
 def _company_scope(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> str | None:
-    from api import _check
+    from api import _check, require_entreprise
 
     session = _check(creds)
     if session.get("role") == "admin":
         return None
-    if session.get("role") != "entreprise" or not session.get("sub"):
-        raise HTTPException(403, "Accès entreprise requis")
-    rows = db_cps.query(
-        "SELECT company_id FROM company_matching_profiles WHERE lower(email) = %s LIMIT 2",
-        (session["sub"].strip().lower(),),
-    )
-    if len(rows) != 1:
-        raise HTTPException(403, "Profil entreprise introuvable ou ambigu")
-    return rows[0]["company_id"]
+    company = require_entreprise(session)
+    return str(company.get("company_id") or company["id"])
 
 
 def _require_company(requested: str | None, scope: str | None) -> str:
@@ -98,7 +96,64 @@ def _secteur_ui(valeur: str | None) -> str:
 
 def _statut_ui(valeur: str | None) -> str:
     return {"a_etudier": "study", "envoye": "prep", "gagne": "submitted",
-            "perdu": "submitted"}.get(valeur or "", "study")
+            "perdu": "lost"}.get(valeur or "", "study")
+
+
+class OpportunityPatch(BaseModel):
+    """PATCH partiel : seuls les champs présents dans le corps sont appliqués."""
+    statut: str | None = None
+    note: str | None = None
+
+
+_STATUTS_DB = {"a_etudier", "envoye", "gagne", "perdu"}
+# Alias UI acceptés pour rester compatible avec le dashboard.
+_STATUTS_ALIAS = {"study": "a_etudier", "prep": "envoye",
+                  "submitted": "gagne", "lost": "perdu"}
+
+
+def _statut_db(valeur: str) -> str:
+    v = valeur.strip().lower()
+    v = _STATUTS_ALIAS.get(v, v)
+    if v not in _STATUTS_DB:
+        raise HTTPException(400, "statut invalide")
+    return v
+
+
+def _new_since_hours() -> float:
+    """Fenêtre « nouveau pour vous » (heures), configurable sans migration."""
+    try:
+        return max(0.0, float(os.getenv("NEW_SINCE_HOURS", "24")))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+def _horodatage(value: Any) -> _datetime | None:
+    """Convertit un horodatage DB (timestamptz/date/texte ISO) en UTC conscient."""
+    if isinstance(value, _datetime):
+        return value if value.tzinfo else value.replace(tzinfo=_utc)
+    if isinstance(value, _date):
+        return _datetime(value.year, value.month, value.day, tzinfo=_utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = _datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsed = _datetime.strptime(value.strip()[:10], "%Y-%m-%d")
+            except ValueError:
+                return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=_utc)
+    return None
+
+
+def _est_nouveau(row: dict[str, Any]) -> bool:
+    """Déduit 'is_new' du premier horodatage de publication disponible."""
+    for colonne in ("first_seen_at", "cree_le", "date_collecte"):
+        seen = _horodatage(row.get(colonne))
+        if seen is None:
+            continue
+        delta = (_datetime.now(_utc) - seen).total_seconds()
+        return -60 <= delta <= _new_since_hours() * 3600
+    return False
 
 
 _LEGACY_CHECKLIST = {
@@ -108,13 +163,17 @@ _LEGACY_CHECKLIST = {
     "vérifier les conditions de remise et la date limite dans le dossier officiel",
     "vérifier le délai d'exécution dans l'avis officiel et le cctp",
     "vérifier le délai de livraison ou d’exécution avec l’équipe chargée du lot",
+    "vérifier la faisabilité du planning avec le conducteur de travaux",
     "confirmer la caution et la capacité financière dans l'avis et les documents officiels",
     "confirmer la caution provisoire auprès de la banque",
     "caution non confirmée dans le dossier officiel",
+    "la comparaison des qualifications avec le profil de l’entreprise reste à établir",
 }
 
 
 def _display_justifications(row, company, lot=None, *, multi_lot=False):
+    if _objet(row.get("controles"), {}).get("_reason") and (lot or not multi_lot):
+        return _objet(row.get("justifications"), [])
     verified = []
     for item in _objet(row.get("justifications"), []) or []:
         if not isinstance(item, dict):
@@ -141,24 +200,15 @@ def _display_justifications(row, company, lot=None, *, multi_lot=False):
     }, *verified]
 
 
-def _conseil(row: dict[str, Any], opportunite: dict[str, Any]) -> str:
-    verdict = opportunite["verdict"]
-    score = opportunite["match_score"]
-    if verdict == "go":
-        return f"Dossier prometteur (score {score}/100). Les pièces et exigences publiées figurent dans le rapport."
-    if verdict == "nogo":
-        return (
-            f"Score {score}/100 et contrôles bloquants : mieux vaut ne pas engager de moyens "
-            "sur cette affaire, sauf modification officielle du dossier."
-        )
-    return f"Score {score}/100. Le rapport détaille les exigences publiées et les informations qui restent à établir."
+_VERDICT = {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}
 
 
 def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> dict[str, Any]:
     controles = _objet(row.get("controles"), {})
     composantes = _objet(row.get("composantes"), {})
+    decision_reason = controles.get("_reason")
     risques = [str(risk) for risk in (_objet(row.get("risques_a_verifier"), []) or [])
-               if str(risk).casefold() not in _LEGACY_CHECKLIST
+               if str(risk).strip().casefold().rstrip(".!") not in _LEGACY_CHECKLIST
                and not str(risk).startswith(("Cautionnement provisoire", "Montant du cautionnement provisoire"))]
     if row.get("offer_type") == "bon_de_commande":
         risques = [
@@ -169,50 +219,102 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             ))
         ]
     reference = row["reference"]
-    documented_lots = _objet(row.get("lot_details"), [])
+    documented_lots = [repair_stored_guarantee(lot) for lot in _objet(row.get("lot_details"), [])]
     scored_lots = composantes.get("lots", [])
     lots = documented_lots if len(documented_lots) > 1 else scored_lots
     multi_lot = len(lots) > 1 or is_multi_lot({"objet": row.get("objet"), "lots": row.get("declared_lots")})
     if lots and scored_lots and lots is not scored_lots:
         by_number = {item["number"]: item for item in scored_lots}
         # A DCE update can invalidate the corresponding score until recalculation.
-        score_fields = ("match_score", "factors", "confidence", "budget_status", "guarantee_status")
+        score_fields = ("match_score", "factors", "confidence", "budget_status", "guarantee_status", "sector_status")
         lots = [{**item, **{field: by_number[item["number"]].get(field) for field in score_fields}} if all(
             by_number.get(item["number"], {}).get(field) == item.get(field)
             for field in ("title", "estimate_mad", "guarantee_mad", "execution")
         ) and item["number"] in by_number else item for item in lots]
     finance_changed = False
-    if company is not None:
+    if company is not None and "qualification_check" not in composantes:
         refreshed = []
         for lot in lots:
             finance = lot_financial_status(lot, company)
-            finance_changed |= lot.get("match_score") is not None and any(
+            changed = lot.get("match_score") is not None and any(
                 lot.get(field) != value for field, value in finance.items()
             )
-            refreshed.append({**lot, **finance})
+            finance_changed |= changed
+            refreshed.append({**lot, **finance, **({"match_score": None} if changed else {})})
         lots = refreshed
+    decisions = controles.get("_lot_decisions") or {}
+    annotated = []
+    for item in lots:
+        item = {**item, "documented_risks": lot_risks(item, company or {})}
+        if item.get("match_score") == 0 and not item.get("factors") and item.get("title"):
+            item = {**item, "match_score": None, "sector_status": "outside_sector"}
+        elif item.get("match_score") is not None and (decision := decisions.get(str(item["number"]))):
+            qualifications = (item.get("factors") or {}).get("qualification_check") or {}
+            qualifications_source = next((q["source"] for q in qualifications.get("sources", [])
+                                          if q.get("source", {}).get("filename")), None)
+            lot_verdict = _VERDICT[decision["verdict"]]
+            reason = decision["reason"]
+            if lot_verdict == "go" and qualifications.get("status") != "covered":
+                lot_verdict = "study"
+                reason = "Les qualifications exigées et leurs justificatifs restent à établir pour ce lot."
+            item = {**item, "verdict": lot_verdict, "decision_reason": reason,
+                    "qualification_source": qualifications_source,
+                    "confidence": decision["confidence"],
+                    "evidence_gaps": item.get("factors", {}).get("confiance_detail", {}).get("missing", [])}
+        annotated.append(item)
+    lots = annotated
     best = next((item for item in lots if item.get("number") == composantes.get("best_lot")
+                 and item.get("sector_status") != "outside_sector" and item.get("verdict")
                  and item.get("match_score") is not None), None)
     justifs = _display_justifications(row, company, best, multi_lot=multi_lot)
     citation = next((item for item in justifs if item.get("pages") or item.get("source_url")), None)
     raisons = [item["constat"] for item in justifs if item.get("constat")][:3]
-    if best:
-        if best.get("estimate_mad") is not None:
-            risques = [r for r in risques if r != "budget estimatif non confirmé dans le dossier officiel"]
+    estimate = best.get("estimate_mad") if best else None if multi_lot else _nombre(row.get("montant_mad"))
+    estimate_known = estimate is not None and estimate > 0
+    unverified_estimate = "Montant estimatif non établi dans les pièces disponibles."
+    estimate_warnings = {"budget estimatif non confirmé dans le dossier officiel", unverified_estimate.casefold().rstrip(".")}
+    risques = [unverified_estimate if risk.strip().casefold().rstrip(".") in estimate_warnings else risk
+               for risk in risques
+               if not estimate_known or risk.strip().casefold().rstrip(".") not in estimate_warnings]
     single_status = None
     if not multi_lot and row.get("offer_type") != "bon_de_commande":
-        amount = _nombre(row.get("caution_mad")) or None
+        raw = _nombre(row.get("caution_mad"))
+        amount = raw if raw is not None and raw > 0 else 0 if composantes.get("guarantee_status") == "not_required" else None
         limit = (company or {}).get("max_guarantee")
         single_status = guarantee_financial_status(amount, limit)
-        if single_status == "above":
+        if single_status == "above" and not decision_reason:
             risques.append(guarantee_summary(amount, limit))
     lot_analysis_pending = multi_lot and best is None
     if lot_analysis_pending:
         risques = []
         raisons = []
         citation = None
+    elif multi_lot:
+        risques = [risk["text"] for risk in best["documented_risks"]]
+    verdict = best["verdict"] if best else "study" if lot_analysis_pending else _VERDICT.get(row.get("verdict"), "study")
+    profile = company or {}
+    per_lot = best or {}
+    guarantee = per_lot.get("guarantee_mad") if multi_lot else amount if single_status else None
+    finances = lot_financial_status({"estimate_mad": estimate if estimate_known else None, "guarantee_mad": guarantee}, profile)
+    factors = per_lot.get("factors") or composantes
+    qualification = (factors.get("qualification_check") or {}).get("status")
+    if qualification is None and not multi_lot:
+        qualification = {"ok": "covered", "risque": "missing"}.get(controles.get("qualifications"), "document_unknown")
+    if not multi_lot and verdict == "go" and qualification != "covered":
+        verdict = "study"
+        decision_reason = "Les qualifications exigées et leurs justificatifs restent à établir."
+    gaps = (factors.get("confiance_detail") or {}).get("missing") or []
+    focus = review_focus(verdict, finances["budget_status"], finances["guarantee_status"], qualification, gaps,
+                         pending=lot_analysis_pending, order=row.get("offer_type") == "bon_de_commande")
+    stored_reason = per_lot.get("decision_reason") or decision_reason
+    decision_reason = ("Les données disponibles ne permettent pas de recommander un lot. Comparez leurs périmètres dans le DCE."
+                       if lot_analysis_pending else stored_reason or historical_reason(
+                           focus, estimate, guarantee, finances["budget_status"], finances["guarantee_status"]))
     reference_officielle = row.get("reference_officielle") or reference
-    title = display_title(row.get("objet") or reference_officielle)
+    official_title = row.get("objet") or reference_officielle
+    title = display_title(official_title)
+    if multi_lot:
+        title = re.split(r"\s*(?::\s*-?\s*|\s+-\s+)Lot n°\s*\d+", title, maxsplit=1, flags=re.I)[0].rstrip()
     opportunity_type = {
         "bon_de_commande": "bon_commande",
         "consultation": "consultation",
@@ -221,6 +323,8 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "id": reference,
         "source_ref": reference_officielle,
         "title": {"fr": title, "ar": title},
+        "official_title": official_title,
+        "card_title": short_title(title),
         "buyer": {"fr": row.get("organisme") or "", "ar": row.get("organisme") or ""},
         "city": row.get("region") or "",
         "sector": _secteur_ui(row.get("secteur")),
@@ -230,23 +334,26 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
         "publication_time": str(row["heure_publication"])[:5] if row.get("heure_publication") else None,
         "publication_date": str(row["date_publication"]) if row.get("date_publication") else None,
         "amount": None if multi_lot else _nombre(row.get("montant_mad")),
-        "guarantee": None if multi_lot else _nombre(row.get("caution_mad")),
+        "guarantee": None if multi_lot else guarantee,
         "guarantee_status": single_status,
-        "match_score": row["match_total"],
+        "budget_status": finances["budget_status"],
+        "review": {"focus": focus, "budget_min": _nombre(profile.get("budget_min")),
+                   "budget_max": _nombre(profile.get("budget_max")), "guarantee_limit": _nombre(profile.get("max_guarantee")),
+                   "budget_status": finances["budget_status"], "guarantee_status": finances["guarantee_status"],
+                   "qualification_status": qualification,
+                   "calculated_at": calculated_at.isoformat() if (calculated_at := _horodatage(row.get("calcule_le"))) else None,
+                   "historical": not stored_reason and not lot_analysis_pending},
+        "match_score": best["match_score"] if best else None if multi_lot else row["match_total"],
         "multi_lot": multi_lot,
         "lots": lots,
         "best_lot": best["number"] if best else None,
         "finance_changed": finance_changed,
-        "verdict": "study" if multi_lot and not best else {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
-            row.get("verdict") or "A_ETUDIER", "study"),
-        "risks": [str(x) for x in risques],
+        "verdict": verdict,
+        "decision_reason": decision_reason,
+        "risks": list(dict.fromkeys(risk for risk in risques if risk != decision_reason)),
         "reasons": [str(x) for x in raisons],
         "recommendations": [],
-        "advice": "Analyse par lot en attente de recalcul." if lot_analysis_pending else _conseil(row, {
-            "verdict": {"GO": "go", "A_ETUDIER": "study", "NO_GO": "nogo"}.get(
-                row.get("verdict") or "A_ETUDIER", "study"),
-            "match_score": row["match_total"],
-        }),
+        "advice": decision_reason,
         "breakdown": {
             "secteur": composantes.get("secteur", 0),
             "keywords": composantes.get("qualifications", 0),
@@ -256,26 +363,28 @@ def _opportunite(row: dict[str, Any], company: dict[str, Any] | None = None) -> 
             "caution": composantes.get("caution", 0),
             "delai": composantes.get("delai", 0),
         },
-        "confidence": controles.get("_confiance", "faible"),
+        "confidence": best["confidence"] if best else "faible" if lot_analysis_pending else controles.get("_confiance", "faible"),
+        "evidence_gaps": best["evidence_gaps"] if best else _objet(composantes.get("confiance_detail"), {}).get("missing", []),
         "source_preuve": controles.get("_source_preuve", "metadata_seul"),
         "citation": citation,
         "saved": bool(row.get("statut_dossier")),
         "status": _statut_ui(row.get("statut_dossier")),
         "note": row.get("note") or "",
         "url": row.get("source_url") or None,
-        "is_new": False,
+        "is_new": _est_nouveau(row),
     }
 
 
 @routeur.get("/dashboard")
 def dashboard(company_id: str | None = None, date: str | None = None,
-              limit: int = Query(100, ge=1, le=500),
+              limit: int | None = Query(None, ge=1, le=500),
               scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     company_id = _require_company(company_id, scope)
-    date = date or _jour()
+    digest_date = date or _jour()
     entreprise = db_cps.query(
         "SELECT p.company_id, p.nom, p.secteur, p.region, p.email, p.canaux_optin, "
-        "       p.init_status, p.init_started_at, p.init_error, c.max_guarantee, c.budget_min, c.budget_max "
+        "       p.init_status, p.init_started_at, p.init_error, p.qualifications, "
+        "       c.qualification, c.certifications, c.max_guarantee, c.budget_min, c.budget_max "
         "FROM company_matching_profiles p LEFT JOIN companies c ON c.company_id = p.company_id "
         "WHERE p.company_id = %s", (company_id,)
     )
@@ -284,21 +393,28 @@ def dashboard(company_id: str | None = None, date: str | None = None,
 
     rows = db_cps.query(
         """
-        SELECT s.reference, s.match_total, s.composantes, s.points_perdus,
+        WITH latest_scores AS (
+            SELECT DISTINCT ON (reference)
+                   company_id, reference, match_total, composantes, points_perdus, calcule_le
+            FROM scores
+            WHERE company_id = %s
+              AND (%s::date IS NULL OR (calcule_le AT TIME ZONE 'Africa/Casablanca')::date = %s::date)
+            ORDER BY reference, calcule_le DESC
+        )
+        SELECT s.reference, s.match_total, s.composantes, s.points_perdus, s.calcule_le,
                v.verdict, v.controles, v.justifications, v.risques_a_verifier,
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication, t.heure_publication, t.source_url,
                t.reference_officielle, t.offer_type, t.lots AS declared_lots, t.lot_details,
-               f.statut_dossier, f.note
-        FROM scores s
+               t.cree_le, f.statut_dossier, f.note
+        FROM latest_scores s
         LEFT JOIN verdicts v
           ON v.company_id = s.company_id AND v.reference = s.reference
          AND v.rendu_le >= s.calcule_le
         JOIN tenders t ON t.reference = s.reference
         LEFT JOIN favoris f
           ON f.company_id = s.company_id AND f.reference = s.reference
-        WHERE s.company_id = %s AND s.calcule_le::date = %s
-          AND t.statut = 'ouvert'
+        WHERE t.statut = 'ouvert'
           AND t.date_remise >= (now() AT TIME ZONE 'Africa/Casablanca')::date
           AND (t.heure_remise IS NULL OR t.date_remise + t.heure_remise > now() AT TIME ZONE 'Africa/Casablanca')
           AND EXISTS (
@@ -316,14 +432,14 @@ def dashboard(company_id: str | None = None, date: str | None = None,
                   OR EXISTS (SELECT 1 FROM cps_sections s WHERE s.document_id = d.id)
                 )
           )
-        ORDER BY s.match_total DESC
+        ORDER BY CASE v.verdict WHEN 'GO' THEN 0 WHEN 'NO_GO' THEN 2 ELSE 1 END, s.match_total DESC
         """,
-        (company_id, date),
+        (company_id, date, date),
     )
     digests = db_cps.query(
         "SELECT contenu_fr, statut_envoi FROM digests "
         "WHERE company_id = %s AND jour = %s ORDER BY jour DESC LIMIT 1",
-        (company_id, date),
+        (company_id, digest_date),
     )
     digest = _objet(digests[0].get("contenu_fr"), {}) if digests else {}
     if isinstance(digest, dict) and isinstance(digest.get("top_matchs"), list):
@@ -338,27 +454,34 @@ def dashboard(company_id: str | None = None, date: str | None = None,
                 for key, label in (("go", "GO"), ("a_etudier", "A_ETUDIER"), ("no_go", "NO_GO"))
             },
         }
+    opportunities = [_opportunite(row, entreprise[0]) for row in rows]
     stats = {
         "total": len(rows),
-        "go": sum(1 for r in rows if r.get("verdict") == "GO"),
-        "a_etudier": sum(1 for r in rows if r.get("verdict") == "A_ETUDIER"),
-        "no_go": sum(1 for r in rows if r.get("verdict") == "NO_GO"),
+        "go": sum(1 for offer in opportunities if offer["verdict"] == "go"),
+        "a_etudier": sum(1 for offer in opportunities if offer["verdict"] == "study"),
+        "no_go": sum(1 for offer in opportunities if offer["verdict"] == "nogo"),
         "dossiers_suivis": sum(1 for r in rows if r.get("statut_dossier")),
         "init_status": entreprise[0].get("init_status") or "ready",
         "init_started_at": str(entreprise[0].get("init_started_at") or "") or None,
     }
+    profile = entreprise[0]
     return {
-        "date": date,
+        "date": digest_date,
         "company": entreprise[0],
         "profile": {
-            "name": entreprise[0].get("nom"),
-            "sector": entreprise[0].get("secteur"),
-            "region": entreprise[0].get("region"),
+            "name": profile.get("nom"),
+            "sector": profile.get("secteur"),
+            "region": profile.get("region"),
+            "missing": {
+                "qualifications": not any(profile.get(field) for field in ("qualifications", "qualification", "certifications")),
+                "budget": profile.get("budget_max") is None,
+                "guarantee": profile.get("max_guarantee") is None,
+            },
         },
         "init_status": stats["init_status"],
         "init_error": entreprise[0].get("init_error"),
         "stats": stats,
-        "opportunities": [_opportunite(r, entreprise[0]) for r in rows[:limit]],
+        "opportunities": opportunities[:limit],
         "digest": digest,
         "digest_status": digests[0].get("statut_envoi") if digests else None,
     }
@@ -391,7 +514,8 @@ def opportunity_document(response: Response, reference: str = Query(min_length=1
 
 @routeur.post("/opportunity-archive")
 def opportunity_archive(reference: str = Query(min_length=1, max_length=512),
-                        scope: str | None = Depends(_company_scope)) -> Response:
+                        scope: str | None = Depends(_company_scope),
+                        filename: str | None = Query(None, min_length=1, max_length=512)) -> Response:
     rows = db_cps.query(
         """SELECT t.source_url FROM tenders t WHERE t.reference = %s
            AND (%s::text IS NULL OR EXISTS (
@@ -400,6 +524,11 @@ def opportunity_archive(reference: str = Query(min_length=1, max_length=512),
     )
     if not rows:
         raise HTTPException(404, "Dossier indisponible")
+    if filename:
+        data, media_type = load_dce_piece(reference, rows[0]["source_url"], filename)
+        return Response(data, media_type=media_type, headers={"Cache-Control": "private, no-store",
+                        "Content-Disposition": "inline" if media_type == "application/pdf" else "attachment",
+                        "X-Content-Type-Options": "nosniff"})
     content = load_dce_zip(reference, rows[0]["source_url"])
     name = re.sub(r"[^a-zA-Z0-9_-]+", "-", reference).strip("-")[:100] or "consultation"
     return Response(content, media_type="application/zip", headers={
@@ -416,7 +545,8 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
                t.objet, t.organisme, t.secteur, t.region, t.montant_mad,
                t.caution_mad, t.date_remise, t.heure_remise, t.date_publication,
                t.heure_publication, t.source_url, t.reference_officielle, t.offer_type,
-               t.extraction, t.lots AS declared_lots, t.lot_details, f.statut_dossier, f.note
+               t.extraction, t.lots AS declared_lots, t.lot_details, t.cree_le,
+               f.statut_dossier, f.note
         FROM scores s
         LEFT JOIN verdicts v
           ON v.company_id = s.company_id AND v.reference = s.reference
@@ -491,6 +621,25 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
     points = list(opportunite["risks"])
     actions = build_actions(opportunite, sections, _objet(row.get("controles"), {}), documents)
     bid_actions = build_bid_actions(opportunite, company, actions)
+    focus = opportunite["review"]["focus"]
+    priority_source = None
+    if focus in {"qualifications", "technical_proof"}:
+        category = "eligibility"
+        if focus == "technical_proof":
+            category = ("technical_references" if opportunite["review"]["qualification_status"] == "references_required"
+                        else "technical_proof")
+        published_source = next((
+            item["source"] for item in actions if item.get("category") == category
+            and item.get("lot") in (None, opportunite["best_lot"])
+        ), None)
+        score_source = (best or {}).get("qualification_source")
+        priority_source = (published_source or score_source if focus == "technical_proof"
+                           else score_source or published_source)
+    elif best and focus in {"budget_limit", "guarantee_limit"}:
+        field = "estimate_mad" if focus == "budget_limit" else "guarantee_mad"
+        evidence = next(iter(best.get("sources", {}).get(field, [])), {})
+        if evidence.get("document"):
+            priority_source = {"filename": evidence["document"], "pages": evidence.get("page"), "article": evidence.get("article")}
     penalty = next((item for item in actions if item["title"] == "Pénalités de retard prévues par le dossier"), None)
     if penalty:
         points = [point for point in points if not point.startswith("pénalités de retard mentionnées")]
@@ -511,6 +660,7 @@ def _detail_opportunite(reference: str, scope: str | None) -> dict[str, Any]:
             "evidence": justifications,
             "actions": bid_actions + actions,
             "score_note": score_note,
+            "priority_source": priority_source,
         },
         "documents": [{
             "filename": d.get("filename") or "Document du dossier",
@@ -548,17 +698,20 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
     y = 800
 
     def ecrire(texte: str, taille: int = 10, gras: bool = False,
-               couleur=None, ecart: int = 14) -> None:
+               couleur=None, ecart: int = 14, lien: str | None = None) -> None:
         nonlocal y
         Police = "Helvetica-Bold" if gras else "Helvetica"
         couleur = couleur or encre
-        for ligne in simpleSplit(str(texte or ""), Police, taille, largeur - 90):
+        texte = str(texte or "").replace("\u202f", " ").replace("\u00a0", " ")
+        for ligne in simpleSplit(texte, Police, taille, largeur - 90):
             if y < 60:
                 pdf.showPage()
                 y = 800
             pdf.setFont(Police, taille)
             pdf.setFillColor(couleur)
             pdf.drawString(45, y, ligne)
+            if lien:
+                pdf.linkURL(lien, (45, y - 2, 45 + pdf.stringWidth(ligne, Police, taille), y + taille))
             y -= ecart
 
     def titre(text: str) -> None:
@@ -571,20 +724,28 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
 
     o = detail["opportunity"]
     a = detail["analysis"]
+    def piece(filename, pages=None):
+        query = {"reference": o["id"], "filename": filename}
+        first = re.match(r"^(?:p(?:ages?)?\.?\s*)?([1-9]\d*)\b", str(pages or ""), re.I)
+        if first:
+            query["page"] = first[1]
+        return f"{APP_URL.rstrip('/')}/source?{urlencode(query)}"
     ecrire("SOU9NA", 20, True, vert, 26)
     ecrire("Rapport d’analyse d’opportunité", 13, True, encre, 20)
     ecrire(f"Entreprise : {detail['company']['nom']}  |  Généré le {detail['date']}",
            9, False, gris, 22)
 
     titre("Synthèse de l’opportunité")
-    ecrire(o["title"]["fr"], 12, True, encre, 17)
+    ecrire(o.get("official_title") or o["title"]["fr"], 12, True, encre, 17)
     ecrire(f"{o['source_ref']}  |  {o['buyer']['fr']}", 9, False, gris)
-    labels = {"go": "GO", "study": "À étudier", "nogo": "NO-GO"}
+    labels = {"go": "À préparer", "study": "À étudier", "nogo": "À écarter"}
     if o.get("best_lot") is not None:
-        ecrire(f"Meilleur match : lot {o['best_lot']} · {o['match_score']}/100", 11, True, encre, 18)
+        ecrire(f"Meilleur match : lot {o['best_lot']} · {o['match_score']}/100 · {labels[o['verdict']]}",
+               11, True, encre, 18)
     elif not o.get("multi_lot"):
         ecrire(f"Match {o['match_score']}/100  |  {labels[o['verdict']]}  |  Confiance {o['confidence']}",
                11, True, vert if o["verdict"] == "go" else encre, 18)
+    ecrire(o["decision_reason"], 10)
     if a.get("score_note"):
         ecrire(a["score_note"], 9, False, gris, 13)
     deadline = " à ".join(filter(None, (o["deadline"], o.get("deadline_time"))))
@@ -597,29 +758,43 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
                 y = 800
             ecrire(f"Lot {lot['number']} · {lot.get('title') or 'Périmètre à confirmer'}", 10, True, encre)
             amounts = ("Estimation", lot.get("estimate_mad")), ("Caution provisoire", lot.get("guarantee_mad"))
-            ecrire("  |  ".join(f"{label} : {amount:,.2f} MAD" if amount is not None
+            ecrire("  |  ".join(f"{label} : {format_mad(amount)}" if amount is not None
                               else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
             execution = lot.get("execution") or {}
-            match = lot.get("match_score")
+            if lot.get("sector_status") == "outside_sector":
+                decision = "Hors secteur"
+            elif lot.get("verdict") and lot.get("match_score") is not None:
+                decision = f"{labels[lot['verdict']]} · Match {lot['match_score']}/100"
+            else:
+                decision = "À confirmer"
+            ecrire(decision, 10, True)
+            if lot.get("decision_reason"):
+                ecrire(lot["decision_reason"], 9)
+            qual = lot.get("qualification_source")
+            if qual:
+                caption = " · ".join(str(v) for v in (qual["filename"], qual.get("article"),
+                                     f"p. {qual['pages']}" if qual.get("pages") else None) if v)
+                ecrire(f"Qualifications : {caption}", 8, False, vert, lien=piece(qual["filename"], qual.get("pages")))
             ecrire(f"Exécution : {execution.get('label') or 'à confirmer'}"
-                   + (f" · {execution['starts_from']}" if execution.get("starts_from") else "")
-                   + (f"  |  Match : {match}/100" if match is not None else "  |  Match : à confirmer"), 9)
+                   + (f" · {execution['starts_from']}" if execution.get("starts_from") else ""), 9)
             for field, sources in lot.get("sources", {}).items():
                 if sources:
                     source = sources[0]
                     page_ref = f" · p. {source['page']}" if source.get("page") else ""
                     label = {"estimate_mad": "Estimation", "guarantee_mad": "Caution",
                              "execution": "Exécution"}.get(field, field)
-                    ecrire(f"{label} : {source.get('document') or 'Pièce du dossier'}{page_ref}", 8, False, gris)
+                    filename = source.get("document")
+                    article = f" · art. {source['article']}" if source.get("article") else ""
+                    ecrire(f"{label} : {filename or 'Pièce du dossier'}{article}{page_ref}", 8, False,
+                           vert if filename else gris, lien=piece(filename, source.get("page")) if filename else None)
     else:
         amounts = ("Budget", o["amount"]), ("Caution", o["guarantee"])
-        ecrire("  |  ".join(f"{label} : {amount:,.0f} MAD" if amount is not None
+        ecrire("  |  ".join(f"{label} : {format_mad(amount)}" if amount is not None
                           else f"{label} : à confirmer" for label, amount in amounts), 9, False, gris)
     source = o.get("url")
     if source and source.startswith(("https://", "http://")):
         label = "Ouvrir l’annonce sur le portail officiel"
-        pdf.linkURL(source, (45, y - 2, 45 + pdf.stringWidth(label, "Helvetica-Bold", 9), y + 10))
-        ecrire(label, 9, True, vert, 17)
+        ecrire(label, 9, True, vert, 17, lien=source)
 
     titre("Exigences et pièces à remettre")
     for item in a["actions"]:
@@ -632,7 +807,8 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
         ref = item["source"]
         parts = [ref.get("filename") or ref.get("reference"), ref.get("article"),
                  f"p. {ref['pages']}" if ref.get("pages") else None]
-        ecrire("Source : " + " · ".join(str(part) for part in parts if part), 8, False, gris, 13)
+        link = piece(ref["filename"], ref.get("pages")) if ref.get("filename") else source
+        ecrire("Source : " + " · ".join(str(part) for part in parts if part), 8, False, vert, 13, lien=link)
         for line in item["action"].split(" • "):
             ecrire(line, 9, False, encre, 12)
         excerpt = item.get("excerpt")
@@ -647,7 +823,7 @@ def _pdf_report(detail: dict[str, Any]) -> bytes:
     if detail["documents"]:
         titre("Pièces exploitées")
         for doc in detail["documents"]:
-            ecrire(f"{doc['filename']} · {doc['doc_type'] or 'document'}", 9, False, gris)
+            ecrire(f"{doc['filename']} · {doc['doc_type'] or 'document'}", 9, False, vert, lien=piece(doc["filename"]))
     pdf.save()
     return buf.getvalue()
 
@@ -671,12 +847,30 @@ def opportunity_report(reference: str = Query(min_length=1, max_length=512),
     )
 
 
+def _require_scored(reference: str, company_id: str) -> None:
+    """Un favori ne peut viser qu'une offre effectivement scorée pour l'entreprise.
+
+    Appliqué aussi aux admins : le company_id fourni reste borné à une
+    relation de score réelle, pas à une référence arbitraire.
+    """
+    rows = db_cps.query(
+        """SELECT 1 FROM scores s
+           JOIN tenders t ON t.reference = s.reference
+           WHERE s.company_id = %s AND s.reference = %s LIMIT 1""",
+        (company_id, reference),
+    )
+    if not rows:
+        raise HTTPException(404, "Opportunité indisponible pour cette entreprise")
+
+
+@routeur.post("/opportunity-save")
 @routeur.post("/opportunities/{reference}/save")
 def save_opportunity(reference: str, company_id: str = Query(...),
                      saved: bool = Query(True),
                      scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     company_id = _require_company(company_id, scope)
     if saved:
+        _require_scored(reference, company_id)
         db_cps.execute(
             """
             INSERT INTO favoris (company_id, reference) VALUES (%s, %s)
@@ -691,24 +885,40 @@ def save_opportunity(reference: str, company_id: str = Query(...),
     return {"reference": reference, "saved": saved}
 
 
+@routeur.patch("/opportunity-follow-up")
 @routeur.patch("/opportunities/{reference}")
 def update_opportunity(reference: str, company_id: str = Query(...),
+                       patch: OpportunityPatch | None = None,
+                       # Compatibilité avec l'ancien client : query params.
                        statut: str | None = None, note: str | None = None,
                        scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     company_id = _require_company(company_id, scope)
-    statuts = ("a_etudier", "envoye", "gagne", "perdu")
-    if statut is not None and statut not in statuts:
-        raise HTTPException(400, "statut invalide")
+    if patch is None:
+        fournis: set[str] = set()
+    else:
+        fournis = set(getattr(patch, "model_fields_set", None)
+                      or getattr(patch, "__fields_set__", ()))
+    statut_fourni = ("statut" in fournis) or statut is not None
+    note_fournie = ("note" in fournis) or note is not None
+    valeur_statut = patch.statut if patch is not None and "statut" in fournis else statut
+    valeur_note = patch.note if patch is not None and "note" in fournis else note
+    # Un statut nul n'a pas de sens en base : on le traite comme non fourni.
+    statut_fourni = statut_fourni and valeur_statut is not None
+    statut_db = _statut_db(valeur_statut) if statut_fourni else None
+    if statut_fourni or note_fournie:
+        _require_scored(reference, company_id)
     db_cps.execute(
         """
         INSERT INTO favoris (company_id, reference, statut_dossier, note)
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, COALESCE(%s, 'a_etudier'), %s)
         ON CONFLICT (company_id, reference) DO UPDATE SET
-          statut_dossier = COALESCE(EXCLUDED.statut_dossier, favoris.statut_dossier),
-          note = COALESCE(EXCLUDED.note, favoris.note)
-        """, (company_id, reference, statut or "a_etudier", note or ""),
+          statut_dossier = CASE WHEN %s THEN EXCLUDED.statut_dossier
+                                ELSE favoris.statut_dossier END,
+          note = CASE WHEN %s THEN EXCLUDED.note ELSE favoris.note END
+        """, (company_id, reference, statut_db, valeur_note,
+              statut_fourni, note_fournie),
     )
-    return {"reference": reference, "statut": statut, "note": note}
+    return {"reference": reference, "statut": statut_db, "note": valeur_note}
 
 
 @routeur.post("/companies/{company_id}/init", status_code=202)
@@ -735,11 +945,17 @@ def _concierge_agentic_d_abord() -> bool:
 
 @routeur.post("/chat")
 def chat(message: str = Query(..., min_length=1),
-         company_id: str = Query(...), date: str | None = None,
+         company_id: str | None = None, date: str | None = None,
          scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     """Utilise le même moteur local que le service CONCIERGE A2A."""
     company_id = _require_company(company_id, scope)
     request_id = f"chat-{uuid.uuid4().hex[:12]}"
+    if scope is not None:
+        from bidprep_concierge import preparation_reply
+
+        result = preparation_reply(message, scope)
+        if result is not None:
+            return result
     reponse = repondre(message, company_id, date)
     reponse.setdefault("donnees", {})["source"] = "concierge_local"
     trace("concierge_flow", "ok", request_id, company_id, None,

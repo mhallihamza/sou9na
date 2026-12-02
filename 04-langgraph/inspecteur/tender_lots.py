@@ -17,11 +17,13 @@ def normalized(value):
 _LOT = r"(?<![A-Za-z0-9])lot[ \t]*(?:n[°o.]?[ \t]*)?(\d{1,3})(?!\d)"
 _LOT_TITLE = re.compile(rf"{_LOT}[ \t]*[-–:.)|][ \t]*([^\n;]+)", re.I)
 _DOC_LOT_TITLE = re.compile(rf"^\s*[•–-]?[ \t]*{_LOT}[ \t]*[-–:.)|][ \t]*([^\n;]+)", re.I | re.M)
+_TITLE_CONTINUATION = re.compile(r"\n[ \t]*([a-zàâäçéèêëîïôöùûüÿ][^\n;]{0,100})(?=\n|$)")
 _LOT_HEADING = re.compile(rf"^[ \t]*[•–-]?[ \t]*{_LOT}[ \t]*[:–.-]", re.M)
-_NUMBER = r"((?:\d{1,3}(?:[ .\u00a0\u202f]\d{3})+|\d+)(?:[,.]\d{1,2})?)"
+_CENTS = r"(?:[ \t]*[,.][ \t]*\d{1,2})?"
+_NUMBER = rf"((?:\d{{1,3}}(?:[ .\u00a0\u202f]\d{{3}})+|\d+){_CENTS})"
 _AMOUNT = re.compile(rf"(?<!\d){_NUMBER}\s*(?:mad|dhs?|dirhams)\b", re.I)
 _WRAPPED_AMOUNT = re.compile(
-    r"(?<!\d)((?:\d{1,3}(?:(?:[ \t\r\n]+|\.)\d{3})+|\d+)(?:[,.]\d{1,2})?)\s*(?:mad|dhs?|dirhams)\b", re.I,
+    rf"(?<!\d)((?:\d{{1,3}}(?:(?:[ \t\r\n]+|\.)\d{{3}})+|\d+){_CENTS})\s*(?:mad|dhs?|dirhams)\b", re.I,
 )
 _CELL_AMOUNT = re.compile(rf"{_NUMBER}(?:\s*(?:mad|dhs?|dirhams))?(?:\s*(?:ttc|ht))?", re.I)
 _FIELDS = re.compile(
@@ -79,6 +81,28 @@ def _money(raw):
     whole = raw[:suffix.start()] if suffix else raw
     amount = Decimal(whole.replace(".", "")) + (Decimal("0." + suffix[1]) if suffix else 0)
     return float(amount)
+
+
+def _amount_in(text, pattern=_AMOUNT):
+    for match in pattern.finditer(text):
+        if not re.search(r"\d[ \t]*[,.][ \t]*$", text[:match.start()]):
+            return match
+    return None
+
+
+def repair_stored_guarantee(lot):
+    """Reconcile legacy zeros with a numeric citation for the same lot."""
+    if lot.get("guarantee_mad") != 0:
+        return lot
+    readings = set()
+    for source in (lot.get("sources") or {}).get("guarantee_mad", []):
+        excerpt = normalized(source.get("excerpt"))
+        heading = re.match(_LOT, excerpt)
+        if heading and int(heading[1]) == lot["number"] and (amount := _amount_in(excerpt[heading.end():])):
+            readings.add(_money(amount[1]))
+    if any(readings):
+        return {**lot, "guarantee_mad": next(iter(readings)) if len(readings) == 1 else None}
+    return lot
 
 
 def _source(document, raw, offset, excerpt):
@@ -254,7 +278,7 @@ def _lot_terms_in_cps(raw, text, document):
         body = text[clause.start():clause.start() + 185]
         boundary = re.search(r"\bcaution(?:nement)? definitif\b|\n\s*[-•]|;", body)
         body = body[:boundary.start()] if boundary else body
-        if (amount := _WRAPPED_AMOUNT.search(body)) and not re.search(_LOT, body):
+        if (amount := _amount_in(body, _WRAPPED_AMOUNT)) and not re.search(_LOT, body):
             yield number, "guarantee_mad", _money(amount[1]), _source(
                 document, raw, clause.start(), raw[clause.start():clause.start() + amount.end()]
             )
@@ -353,7 +377,9 @@ def extract_lots(tender, documents):
         # Use candidate titles only from the opening pages, away from price-item tables.
         opening = raw[:7000].split("----- PAGE 3 -----", 1)[0]
         for match in _DOC_LOT_TITLE.finditer(opening):
-            if title := _candidate_title(match[2]):
+            tail = _TITLE_CONTINUATION.match(opening, match.end())
+            raw_title = match[2] + (" " + tail[1] if tail and not re.match(_LOT, tail[1], re.I) else "")
+            if title := _candidate_title(raw_title):
                 number = int(match[1])
                 if number not in titles or title.lower().startswith(titles[number].lower()):
                     titles[number] = title
@@ -371,7 +397,7 @@ def extract_lots(tender, documents):
             nearby = text[max(0, field.start() - 350):field.start()]
             headings = list(_LOT_HEADING.finditer(nearby))
             labelled = block[:matches[0].start()] if matches else block
-            amount = _AMOUNT.search(labelled[:115])
+            amount = _amount_in(labelled[:115])
             if headings and amount and re.fullmatch(
                 r"[ \t]*(?:(?:du cout|du marche|de la depense)(?: ttc)?)?[ \t]*:[ \t]*",
                 labelled[:amount.start()],
@@ -389,7 +415,7 @@ def extract_lots(tender, documents):
                 start = field.end() + lot.start()
                 limit = min(lot.end() + 200, matches[j + 1].start() if j + 1 < len(matches) else len(block))
                 detail = block[lot.end():limit]
-                amount = _AMOUNT.search(detail)
+                amount = _amount_in(detail)
                 explicit_zero = re.match(r"[\s:–.-]*(?:neant|sans caution|non exigee?)\b", detail)
                 if not amount and not (explicit_zero and field.lastgroup == "guarantee_mad"):
                     continue

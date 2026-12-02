@@ -31,14 +31,15 @@ def journaliser_tentative(
     - statut      : "succes" | "rejet_securite" | "echec_api"
     - details     : message d'erreur ou id de message retourné par l'API
     """
+    preparation = nom_gabarit.startswith("preparation_")
     entree = {
         "horodatage": time.time(),
         "outil": outil,
-        "destinataire": destinataire,
+        "destinataire": "[masqué]" if preparation else destinataire,
         "gabarit": nom_gabarit,
         "ref": ref,
         "statut": statut,
-        "details": details,
+        "details": "" if preparation else details,
     }
 
     if statut == "succes":

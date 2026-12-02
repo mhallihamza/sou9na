@@ -7,6 +7,33 @@ from inspecteur import cps_extract
 FIXTURE = Path(__file__).parent / "fixtures" / "cps_fixture.pdf"
 
 
+def test_mixed_pdf_ocr_preserves_native_page(tmp_path, monkeypatch):
+    import pymupdf
+    from PIL import Image
+
+    image = tmp_path / "table.png"
+    Image.new("RGB", (120, 120), color="white").save(image)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((60, 80), "Clauses du dossier " * 10)
+        page = pdf.new_page()
+        page.insert_text((60, 40), "Bordereau des prix")
+        page.insert_image(pymupdf.Rect(60, 70, 510, 670), filename=str(image))
+        data = pdf.tobytes()
+
+    monkeypatch.setenv("SOU9NA_OCR", "1")
+
+    def read_image(_data, selected):
+        assert selected == {2}
+        return "----- PAGE 2 -----\nBordereau des prix\nArt.\tDésignation\tQuantité\n1\tArticle\t2", 1
+
+    monkeypatch.setattr(cps_extract, "extract_with_ocr", read_image)
+    result = cps_extract.extract_text(data)
+    assert "Clauses du dossier" in result["text"]
+    assert "1\tArticle\t2" in result["text"]
+    assert result["pages"] == 2 and result["extraction"] == "pymupdf+ocr"
+
+
 def test_fixture_et_extraction(monkeypatch):
     assert FIXTURE.exists()
     info = cps_extract.extract_text(FIXTURE.read_bytes())

@@ -13,8 +13,11 @@ comme un outil MCP standard, pas comme une API HTTP.
 """
 
 import os
+import hmac
+import json
 import re
 from pathlib import Path
+from time import time
 
 from mcp.server.fastmcp import FastMCP
 
@@ -23,6 +26,19 @@ from client_whatsapp import WhatsAppError, envoyer_template_whatsapp
 from gabarits import GABARITS, obtenir_gabarit
 from journal import journaliser_tentative
 from securite import SecuriteError, marquer_succes, verifier_envoi
+
+
+def _verify_preparation(tool, template, destination, variables, reference, proof):
+    if not template.startswith("preparation_"):
+        return
+    key=os.getenv("SOU9NA_BIDPREP_CHANNEL_KEY","")
+    timestamp,separator,digest=(proof or "").partition(".")
+    if len(key)<32 or not separator or not timestamp.isdecimal() or len(timestamp)>12 or abs(time()-int(timestamp))>60:
+        raise SecuriteError("Autorisation de préparation requise.")
+    payload=json.dumps([tool,template,destination,variables,reference,int(timestamp)],sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    expected=hmac.digest(key.encode(),payload.encode(),"sha256").hex()
+    if not digest.isascii() or not hmac.compare_digest(digest,expected):
+        raise SecuriteError("Autorisation de préparation invalide.")
 
 
 def _charger_env(chemin: Path) -> None:
@@ -90,6 +106,7 @@ async def envoyer_whatsapp(
     nom_gabarit: str,
     variables: dict[str, str],
     ref: str,
+    authorization_proof: str | None = None,
 ) -> dict:
     """Envoie un message WhatsApp template à un destinataire.
 
@@ -104,6 +121,7 @@ async def envoyer_whatsapp(
                       retry ne renverra PAS un 2e message)
     """
     try:
+        _verify_preparation("envoyer_whatsapp",nom_gabarit,destinataire,variables,ref,authorization_proof)
         verifier_envoi(appelant, nom_gabarit, variables, destinataire, ref, canal="whatsapp")
     except SecuriteError as exc:
         journaliser_tentative(
@@ -117,7 +135,8 @@ async def envoyer_whatsapp(
         # on réordonne les variables selon l'ordre déclaré dans le gabarit,
         # indépendamment de l'ordre fourni par l'appelant.
         gabarit = obtenir_gabarit(nom_gabarit)
-        variables_ordonees = {name: variables[name] for name in gabarit.variables}
+        noms_variables = ("nom_client", "nb_appels_offres", "lien_dashboard") if nom_gabarit == "digest" else gabarit.variables
+        variables_ordonees = {name: variables[name] for name in noms_variables}
         resultat = await envoyer_template_whatsapp(
             destinataire, nom_gabarit, variables_ordonees, langue=gabarit.langue
         )
@@ -143,6 +162,7 @@ async def envoyer_email(
     nom_gabarit: str,
     variables: dict[str, str],
     ref: str,
+    authorization_proof: str | None = None,
 ) -> dict:
     """Envoie un email template à un destinataire.
 
@@ -152,6 +172,7 @@ async def envoyer_email(
     notion de "gabarit canaux" — il reçoit un sujet/corps déjà complets.
     """
     try:
+        _verify_preparation("envoyer_email",nom_gabarit,destinataire,variables,ref,authorization_proof)
         verifier_envoi(appelant, nom_gabarit, variables, destinataire, ref, canal="email")
     except SecuriteError as exc:
         journaliser_tentative(

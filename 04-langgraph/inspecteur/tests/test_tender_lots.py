@@ -1,4 +1,4 @@
-from inspecteur.tender_lots import extract_lots
+from inspecteur.tender_lots import extract_lots, repair_stored_guarantee
 
 
 TENDER = {"lots": ["Lot 1 - Achat de matériels informatiques", "Lot 2 - Fournitures informatiques"]}
@@ -38,6 +38,27 @@ def test_unknown_guarantee_is_distinct_from_explicit_exemption():
     assert one["guarantee_mad"] == 0
     assert two["guarantee_mad"] is None
     assert two["estimate_mad"] is None
+
+
+def test_65iuh2c_notice_reads_whole_guarantee_before_spaced_cents():
+    notice = {"id": 1, "filename": "AVIS_FR.pdf", "extracted_text": """
+----- PAGE 1 -----
+Montant de l’Estimation des coûts des prestations est de :
+- Lot N°1 : 746 520,00 Dhs TTC
+- Lot N°2 : 252 840,00 Dhs TTC
+Montant du cautionnement provisoire est de :
+- Lot N°1 :13 400, 00 Dhs – Treize Mille Quatre Cent Dirhams.
+- Lot N°2 : 4 500, 00 Dhs- Quatre Mille Cinq Cent Dirhams.
+Le contenu, la présentation
+"""}
+    one, two = extract_lots({"reference": "65IUH2C/2026", "objet": "Achat en 2 lots"}, [notice])
+    assert (one["estimate_mad"], one["guarantee_mad"]) == (746520, 13400)
+    assert (two["estimate_mad"], two["guarantee_mad"]) == (252840, 4500)
+    assert two["sources"]["guarantee_mad"][0]["page"] == 1
+    legacy = {**two, "guarantee_mad": 0}
+    assert repair_stored_guarantee(legacy)["guarantee_mad"] == 4500
+    genuine_zero = {**legacy, "sources": {"guarantee_mad": [{"excerpt": "Lot N°2 : Néant"}]}}
+    assert repair_stored_guarantee(genuine_zero)["guarantee_mad"] == 0
 
 
 def test_conflicting_estimates_are_flagged():

@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sou9na — Intelligence marchés publics au Maroc",
+  title: "CapMarchés — Intelligence marchés publics au Maroc",
   description:
     "Repérez les appels d'offres pertinents, analysez leur adéquation avec votre activité, et recevez un digest quotidien. Match /100, verdicts justifiés, sources traçables.",
+  icons: { icon: "/capmarches-mark.png" },
 };
 
 export default function RootLayout({

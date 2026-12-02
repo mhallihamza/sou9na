@@ -162,7 +162,15 @@ def run_job(job: dict) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    next_preparation_check = 0.0
     while True:
+        if time.monotonic() >= next_preparation_check:
+            next_preparation_check = time.monotonic() + 60
+            try:
+                from bidprep_alerts import tick
+                tick()
+            except Exception:
+                logging.error("Preparation reminders unavailable")
         try:
             job = claim()
         except psycopg.OperationalError:

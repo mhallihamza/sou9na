@@ -1,0 +1,103 @@
+.plan {
+  margin-block: 0 1.5rem;
+  scroll-margin-top: 6rem;
+  border: 1px solid #d6e3db;
+  border-radius: 1rem;
+  background: #fff;
+  color: #19382f;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: end;
+  gap: .75rem 1.5rem;
+  padding: 1.1rem 1.25rem;
+  background: #edf5ef;
+  border-radius: 1rem 1rem 0 0;
+}
+
+.heading h2 {
+  font-size: 1.2rem;
+  font-weight: 750;
+}
+
+.heading p, .steps p {
+  margin: .25rem 0;
+  color: #385449;
+  font-size: .9rem;
+  line-height: 1.55;
+}
+
+.lot {
+  display: grid;
+  flex-basis: 19rem;
+  min-width: 0;
+  gap: .2rem;
+  font-size: .8rem;
+  font-weight: 700;
+}
+
+.lot select {
+  width: 100%;
+  padding: .4rem .6rem;
+  border: 1px solid #b7cbbd;
+  border-radius: .45rem;
+  background: white;
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.steps li {
+  min-width: 0;
+  padding: 1rem 1.25rem;
+  border-block-start: 1px solid #d6e3db;
+}
+
+.steps li + li {
+  border-inline-start: 1px solid #d6e3db;
+}
+
+.steps h3 {
+  font-size: .98rem;
+  font-weight: 750;
+}
+
+.handoff {
+  margin-block: .6rem;
+  padding-inline-start: .7rem;
+  border-inline-start: 2px solid #9ab9a5;
+  font-size: .9rem;
+}
+
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .8rem;
+  margin-top: .4rem;
+}
+
+.caution {
+  margin: 0;
+  padding: .65rem 1.25rem;
+  color: #63460d;
+  background: #fcf5e5;
+  font-size: .9rem;
+}
+
+@media (max-width: 700px) {
+  .steps {
+    grid-template-columns: 1fr;
+  }
+
+  .steps li + li {
+    border-inline-start: 0;
+  }
+}

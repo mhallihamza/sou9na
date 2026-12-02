@@ -10,12 +10,13 @@ import os
 import sys
 import urllib.request
 from datetime import date
-from html import escape
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import psycopg
 from psycopg.rows import dict_row
+from digest_presentation import render_digest, whatsapp_variables
 
 _ROOT = Path(__file__).resolve().parents[2]
 _ENV = _ROOT / "02-backend" / ".env"
@@ -100,102 +101,22 @@ def distribuer(date_cible: str, company: str | None = None) -> dict[str, Any]:
         with _conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM company_matching_profiles WHERE company_id = %s", (company_id,))
             ent = cur.fetchone()
-        if not ent:
+        if not ent or ent.get("statut") == "suspendu":
             continue
 
         optin = ent.get("canaux_optin") or {}
         contenu_fr = dg.get("contenu_fr") or {}
         if isinstance(contenu_fr, str):
             contenu_fr = json.loads(contenu_fr)
-        top_matchs = contenu_fr.get("top_matchs", [])
-        nb = len(top_matchs)
-        verdicts = contenu_fr.get("verdicts", {})
-        bandeau = contenu_fr.get("bandeau", "")
-        titre = contenu_fr.get("titre", f"Vos opportunités du {date_cible}")
-
-        # Build professional HTML email —risques issus du JUGE / des documents
-        verdict_icon = {"GO": "🟢", "A_ETUDIER": "🟡", "NO_GO": "🔴"}
-        verdict_label = {"GO": "GO", "A_ETUDIER": "À étudier", "NO_GO": "NO-GO"}
-        confiance_label = {"eleve": "élevée", "moyen": "moyenne", "faible": "faible"}
-        confiance_couleur = {"eleve": "#1a7f37", "moyen": "#9a6700", "faible": "#b42318"}
-        rows_html = ""
-        for i, m in enumerate(top_matchs, 1):
-            v = m.get("verdict", "A_ETUDIER")
-            icon = verdict_icon.get(v, "⚪")
-            label = verdict_label.get(v, v)
-            match = m.get("match", 0)
-            objet = escape(str(m.get("objet", "")))
-            ref = escape(str(m.get("reference", "")))
-            remise = escape(str(m.get("remise", "")))
-            confiance = m.get("confiance", "faible")
-            preuve = ("dossier analysé" if m.get("source_preuve") == "document"
-                      else "métadonnées seules")
-            nb_docs = m.get("documents_exploites", 0)
-            risques = [escape(str(x)) for x in (m.get("risques") or [])[:4]]
-            risques_html = ""
-            if risques:
-                risques_html = (
-                    '<div style="margin-top:6px;font-size:12px;color:#7a271a;">'
-                    '<strong>⚠️ Risques à vérifier :</strong><ul style="margin:4px 0 0 18px;padding:0;">'
-                    + "".join(f"<li>{r}</li>" for r in risques) + "</ul></div>"
-                )
-            citation = m.get("citation") or {}
-            citation_txt = ""
-            if citation.get("constat"):
-                source = citation.get("article") or citation.get("reference") or ""
-                pages = citation.get("pages") or ""
-                suffix = f" — {source}" if source else ""
-                if pages:
-                    suffix += f" ({pages})"
-                citation_txt = (
-                    f'<div style="margin-top:5px;font-size:11px;color:#555;">'
-                    f'📄 {escape(str(citation["constat"]))}{escape(suffix)}</div>'
-                )
-            rows_html += f"""
-            <tr>
-              <td style="padding:12px 8px;border-bottom:1px solid #eee;">
-                <strong>{icon} {label} · Match {escape(str(match))}/100</strong><br/>
-                {objet}<br/>
-                <span style="color:#666;font-size:12px;">📍 {escape(str(ent.get('region','')))} · ⏳ {remise} · Réf. {ref}</span>
-                <div style="margin-top:6px;font-size:12px;">
-                  Confiance : <strong style="color:{confiance_couleur.get(confiance, '#666')};">{confiance_label.get(confiance, confiance)}</strong>
-                  · Preuve : {preuve}
-                  · Documents exploitables : {escape(str(nb_docs))}
-                </div>
-                {risques_html}
-                {citation_txt}
-              </td>
-            </tr>
-            """
-        counts = f"🟢 GO : {verdicts.get('go',0)} · 🟡 À étudier : {verdicts.get('a_etudier',0)} · 🔴 NO-GO : {verdicts.get('no_go',0)}"
-        corps_html = f"""
-        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
-          <h2 style="color:#2c3e50;">🏙️ SOUKNA — {titre}</h2>
-          <p style="color:#666;">Profil : {ent.get('nom', company_id)}</p>
-          <p style="background:#f0f0f0;padding:8px;border-radius:4px;font-size:12px;">{bandeau}</p>
-          <table style="width:100%;border-collapse:collapse;margin:16px 0;">
-            {rows_html}
-          </table>
-          <p style="font-weight:bold;">{counts}</p>
-          <p style="color:#666;font-size:11px;">
-            Une confiance <strong>faible</strong> signifie que le dossier officiel n'a pas encore pu être analysé :
-            le verdict reste « À étudier », jamais un feu vert automatique.
-          </p>
-          <p style="color:#999;font-size:12px;font-style:italic;">Analyse indicative — le dossier officiel fait foi. Décision humaine.</p>
-          <hr style="border:none;border-top:1px solid #eee;margin:16px 0;"/>
-          <p style="font-size:12px;color:#666;">
-            <a href="{contenu_fr.get('lien_dashboard', 'http://localhost:3000/dashboard')}">Voir le dashboard</a>
-          </p>
-        </div>
-        """
-
-        variables = {
-            "nom_client": ent.get("nom", company_id),
-            "nb_appels_offres": str(nb),
-            "lien_dashboard": contenu_fr.get("lien_dashboard", "http://localhost:3000/dashboard"),
-            "corps_html": corps_html,
-            "sujet": f"Sou9na — Synthèse du {date_cible}",
-        }
+        variables = render_digest(ent.get('nom') or company_id, date_cible, contenu_fr)
+        dashboard = urlsplit(variables["lien_dashboard"])
+        whatsapp_enabled = os.getenv("SOU9NA_DAILY_WHATSAPP", "").lower() in {"1", "true"}
+        send_whatsapp = whatsapp_enabled and optin.get("whatsapp") and ent.get("whatsapp")
+        send_email = optin.get("email") and ent.get("email")
+        if (send_whatsapp or send_email) and (
+            dashboard.scheme != "https" or dashboard.hostname in {"localhost", "127.0.0.1", "::1"}
+        ):
+            raise RuntimeError("SOU9NA_DASHBOARD_URL doit être une adresse HTTPS accessible aux clients")
 
         # HITL count from verdicts
         with _conn() as conn, conn.cursor() as cur:
@@ -203,17 +124,14 @@ def distribuer(date_cible: str, company: str | None = None) -> dict[str, Any]:
             hitl += cur.fetchone()["n"]
 
         statut_final = "envoye"
-        # WhatsApp : réservé aux demandes à la demande (on-demand), PAS au digest
-        # quotidien (ADR-001 : email + dashboard pour le digest quotidien).
-        # La configuration WhatsApp reste en .env pour un usage ultérieur.
-        if False and optin.get("whatsapp") and ent.get("whatsapp"):
+        if send_whatsapp:
             ref = f"{company_id}|{date_cible}|whatsapp"
             try:
                 res = session.call("envoyer_whatsapp", {
                     "appelant": "COMPAGNON",
                     "destinataire": ent["whatsapp"],
-                    "nom_gabarit": "digest",
-                    "variables": variables,
+                    "nom_gabarit": "digest_decisions",
+                    "variables": whatsapp_variables(variables["nom_client"], date_cible, contenu_fr),
                     "ref": ref,
                 })
                 if res.get("succes"):
@@ -227,7 +145,7 @@ def distribuer(date_cible: str, company: str | None = None) -> dict[str, Any]:
                 statut_final = "echec"
                 _log_message(company_id, "whatsapp", False, str(e))
         # Email
-        if optin.get("email") and ent.get("email"):
+        if send_email:
             ref = f"{company_id}|{date_cible}|email"
             try:
                 res = session.call("envoyer_email", {

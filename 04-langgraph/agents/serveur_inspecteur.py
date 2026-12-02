@@ -30,6 +30,7 @@ charger_env()
 
 import collect_documents  # noqa: E402
 import db_cps  # noqa: E402
+from inspecteur import offers_audit, offers_walk  # noqa: E402
 from enrich_tender_documents import process_stored_tenders, refresh_open_tenders, run_ao_fallback  # noqa: E402
 from scrape_bdc import collect_purchase_notices  # noqa: E402
 import scrape_portal  # noqa: E402
@@ -45,18 +46,23 @@ def _collecte_avis(donnees: dict) -> dict:
     collecte = donnees.get("collecte", "auto")
     inseres = 0
     motif_repli = None
+    listing = {}
+    absentes = {}
     if collecte == "none":
         items, source = [], "aucune"
     elif mode == "secours":
         items, source = [], "secours"
     else:
         try:
-            if mode == "backfill" or not list(scrape_portal.CHECKPOINT_DIR.glob("*.json")):
+            if mode == "backfill":
                 cible = int(os.getenv("SCRAPE_TARGET", "6000"))
                 items = scrape_portal.scrape_full(cible, 6, 40)
             else:
                 items = scrape_portal.scrape_incremental(60, 6)
             inseres = scrape_portal.import_to_db(items, date) if items else 0
+            if mode != "backfill":
+                listing = offers_walk.walk(minutes=12, max_pages=10_000, audit_map=True)
+                absentes = offers_audit.audit(minutes=4, workers=6)
             source = "portail"
         except Exception as erreur_portail:                       # noqa: BLE001
             motif_repli = str(erreur_portail)[:300]
@@ -78,7 +84,8 @@ def _collecte_avis(donnees: dict) -> dict:
             bons_de_commande = {"status": "unavailable", "error": type(exc).__name__}
 
     rapport = {
-        "avis_nouveaux": inseres + bons_de_commande.get("imported", 0),
+        "avis_nouveaux": inseres + listing.get("chunk_new", 0) + absentes.get("reinserted", 0)
+                        + bons_de_commande.get("imported", 0),
         "avis_lus": len(items) + bons_de_commande.get("new", 0),
         "doublons": max(0, len(items) - inseres),
         "rejetes": 0,
@@ -86,6 +93,8 @@ def _collecte_avis(donnees: dict) -> dict:
         "avis_recycles": 0,
         "secours_raison": motif_repli,
         "bons_de_commande": bons_de_commande,
+        "listing": listing,
+        "audit_absentes": absentes,
         "request_id": donnees.get("request_id"),
         # Compétence documentaire dédiée, appelée avant le scoring.
         "documents_differe": True,

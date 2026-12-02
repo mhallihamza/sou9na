@@ -46,6 +46,13 @@ def _retry_database_step(operation, *args, **kwargs):
     return operation(*args, **kwargs)
 
 
+def recalculer_decisions(company_id: str, jour: str) -> dict[str, Any]:
+    import score_local
+
+    return _retry_database_step(score_local.run_scoring, company_id, jour, all_open=True,
+                                publish_verdicts=True)
+
+
 def calculer_maintenant(company_id: str, date_cible: str | None = None,
                         avec_distribution: bool = True) -> dict[str, Any]:
     """Score, statue, compose et distribue à partir des offres déjà en base."""
@@ -60,8 +67,7 @@ def calculer_maintenant(company_id: str, date_cible: str | None = None,
     }
 
     try:
-        import score_local
-        scores = _retry_database_step(score_local.run_scoring, company_id, jour, all_open=True)
+        scores = recalculer_decisions(company_id, jour)
         rapport["scores"] = scores
         _trace(rapport, "calculer_scores",
                f"{scores.get('scores_ecrits')} scores sur "
@@ -75,17 +81,13 @@ def calculer_maintenant(company_id: str, date_cible: str | None = None,
         rapport["erreur"] = f"calculer_scores : {type(exc).__name__}: {exc}"
         return rapport
 
-    try:
-        import juge
-        verdicts = _retry_database_step(juge.juger, jour, company_id)
+    verdicts = scores.get("verdicts")
+    if verdicts:
         rapport["verdicts"] = verdicts
         _trace(rapport, "statuer",
                f"{verdicts.get('verdicts_ecrits')} verdicts "
                f"(GO {verdicts.get('go')} · À étudier {verdicts.get('a_etudier')} "
                f"· NO-GO {verdicts.get('no_go')})")
-    except Exception as exc:  # noqa: BLE001
-        rapport["erreur"] = f"statuer : {type(exc).__name__}: {exc}"
-        rapport["statut"] = "partiel"
 
     try:
         import compose_digest

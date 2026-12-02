@@ -67,7 +67,9 @@ def process_tender(tender: dict[str, Any], session: requests.Session,
     except requests.RequestException as exc:
         return {"reference": ref, "status": "portal_error",
                 "reason": f"detail: {str(exc)[:120]}"}
-    status, _ = reconcile_details(ref, tender["source_url"], rd.text, today)
+    # reconcile_details renvoie (statut, échéance confirmée) : on garde
+    # l'échéance pour la réponse de succès (elle peut être None).
+    status, dl = reconcile_details(ref, tender["source_url"], rd.text, today)
     if status != "ouvert":
         return {"reference": ref, "status": status}
 
@@ -166,7 +168,7 @@ def process_tender(tender: dict[str, Any], session: requests.Session,
         return {"reference": ref, "status": "echec",
                 "reason": "no_pdf_ingested", "documents": ingested}
     return {"reference": ref, "status": "ok", "fallback": used_fallback,
-            "deadline": str(dl), "documents": ingested}
+            "deadline": str(dl) if dl else None, "documents": ingested}
 
 
 def collect_docs(minutes: float | None = None, limit: int = 60,
