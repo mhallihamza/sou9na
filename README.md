@@ -1,4 +1,4 @@
-﻿# SOU9NA — Projet « La Régie »
+﻿# CapMarchés — Projet « La Régie »
 ### Document de référence : organisation, responsabilités, contrats et architecture technique
 
 | Référence | SOU9NA-REF-001 |
@@ -92,7 +92,7 @@ résolues en PR montent en réunion hebdomadaire.
 | Stack deploy — Render, GitHub, CI/CD | Hamza Ouchen | — (infra) | `09-deploiement/` |
 | Project management — ClickUp | Hamza Mhalli (tenue) | — | `10-gestion-projet/` |
 | Knowledge — GraphRAG / RAG agentic & hybride | Hamza Ouchen | Agentic AI (stratégies) + accès par MCP | `06-connaissances/` |
-| Dashboard — Next.js / React | Ayoub Abdelmoughit | — (web) | `01-frontend/` |
+| Dashboard — Next.js / React | Ayoub Abdelmoughit | — (web) | `frontend/` |
 | Backend — FastAPI | Hamza Midouni | — (API) | `02-backend/` |
 
 **Règle de répartition des frameworks (validée collectivement).** « Agentic AI » désigne
@@ -639,7 +639,6 @@ Sou9na-Projet/
 ├── README.md                        ← ce document (organisation, contrats, tâches)
 ├── .env.example                     ← modèle de variables racine (aucune valeur réelle)
 │
-├── 01-frontend/                     ← 👤 Ayoub — dashboard Next.js / React
 │   └── .env.example
 │
 ├── 02-backend/                      ← 👤 Hamza Midouni — API FastAPI

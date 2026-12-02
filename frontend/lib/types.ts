@@ -6,6 +6,10 @@ export type Status = "study" | "prep" | "submitted" | "lost";
 
 export type CompanyProfile = {
   name: string;
+  email?: string | null;
+  phone?: string | null;
+  channel_email?: boolean;
+  channel_whatsapp?: boolean;
   sectors: string[];
   regions: string[];
   keywords: string[];

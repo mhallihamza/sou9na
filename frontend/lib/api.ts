@@ -105,6 +105,18 @@ export const api = {
   profile() {
     return request<CompanyProfile>("/api/profile", { cache: "no-store" });
   },
+  accountCredentials(input: {current_password:string; phone?:string; new_password?:string}) {
+    return request<{sign_in_required:boolean}>("/api/account/credentials", {method:"PATCH",body:JSON.stringify(input)});
+  },
+  requestAccountEmail(input: {email:string;current_password:string;language:"fr"|"ar"}) {
+    return request<{email:string}>("/api/account/email/request", {method:"POST",body:JSON.stringify(input)});
+  },
+  confirmAccountEmail(code:string) {
+    return request<{sign_in_required:boolean}>("/api/account/email/confirm", {method:"POST",body:JSON.stringify({code})});
+  },
+  updateDigestChannels(channels:{channel_email:boolean;channel_whatsapp:boolean}) {
+    return request<typeof channels>("/api/account/digest-channels", {method:"PUT",body:JSON.stringify(channels)});
+  },
 
   sectors() {
     return request<{ code: string; label_fr: string; label_ar: string }[]>("/api/sectors");

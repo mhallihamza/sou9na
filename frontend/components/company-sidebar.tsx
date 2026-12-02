@@ -7,7 +7,7 @@ import { followingLabels } from "@/lib/tender-i18n";
 import { BrandLockup } from "@/components/capmarches-brand";
 import type { Lang } from "@/lib/types";
 
-export type CompanyTab = "feed" | "dossiers" | "profile" | "alerts";
+export type CompanyTab = "feed" | "dossiers" | "profile" | "alerts" | "settings";
 export type PreparationView = "vault" | "suppliers" | "alerts";
 
 export function companyTabs(lang: Lang, catalog = false) {

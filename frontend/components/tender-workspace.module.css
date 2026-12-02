@@ -32,6 +32,7 @@
 .toc { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-block: 14px 19px; padding: 6px; border: 1px solid #dce5de; border-radius: 10px; background: #fff; }
 .toc a { min-block-size: 37px; display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 6px; color: #24553f; font-weight: 650; font-size: 13px; }
 .toc a:hover { background: #e8f3ec; }
+.toc a[aria-current] { background: #e8f3ec; box-shadow: inset 0 -2px var(--cap-green); }
 .officialTitle { padding: 10px 15px; border: 1px solid #dce5de; border-radius: 9px; background: #fff; color: #4a6557; font-size: 13px; }
 .officialTitle summary { cursor: pointer; font-weight: 650; }
 .officialTitle p { margin-block-start: 5px; }

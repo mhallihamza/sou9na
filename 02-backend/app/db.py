@@ -467,14 +467,15 @@ def _tenders_where(*, sector: str | None = None, region: str | None = None,
     if company_id:
         score_sql = " AND s.company_id = %s"
         score_params.append(company_id)
-    if min_score is not None:
-        sql += (" AND EXISTS (SELECT 1 FROM scores s WHERE s.reference = tenders.reference"
-                + score_sql + " AND s.match_total >= %s)")
-        params.extend(score_params + [min_score])
-    if max_score is not None:
-        sql += (" AND EXISTS (SELECT 1 FROM scores s WHERE s.reference = tenders.reference"
-                + score_sql + " AND s.match_total <= %s)")
-        params.extend(score_params + [max_score])
+    if min_score is not None or max_score is not None:
+        if min_score is not None:
+            score_sql += " AND s.match_total >= %s"
+            score_params.append(min_score)
+        if max_score is not None:
+            score_sql += " AND s.match_total <= %s"
+            score_params.append(max_score)
+        sql += " AND EXISTS (SELECT 1 FROM scores s WHERE s.reference = tenders.reference" + score_sql + ")"
+        params.extend(score_params)
     return sql, params
 
 

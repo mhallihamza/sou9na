@@ -31,6 +31,7 @@ export default function CompanyHeader({ lang, onLanguage, company, companyId, co
         </Link>
         <Menu label={<span className={styles.avatar} aria-label={tr("Compte entreprise", "حساب الشركة")} title={companyName}>{initials || <DashboardIcon name="building"/>}</span>}>
           <Link href="/dashboard?section=profile">{tr("Profil entreprise", "ملف الشركة")}</Link>
+          <Link href="/dashboard?section=settings">{tr("Paramètres du compte", "إعدادات الحساب")}</Link>
           <button type="button" onClick={() => { clearAuth(); window.location.assign("/"); }}>{tr("Se déconnecter", "تسجيل الخروج")}</button>
         </Menu>
       </>}

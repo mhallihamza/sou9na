@@ -95,12 +95,14 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [accountUpdated, setAccountUpdated] = useState(false);
 
   const t = (key: string) => T[lang][key] ?? key;
 
   useEffect(() => {
     const saved: Lang = window.localStorage.getItem("sou9na-lang") === "ar" ? "ar" : "fr";
     setLang(saved);
+    setAccountUpdated(new URLSearchParams(window.location.search).get("account_updated") === "1");
     document.documentElement.lang = saved;
     document.documentElement.dir = saved === "ar" ? "rtl" : "ltr";
 
@@ -217,6 +219,7 @@ export default function LoginPage() {
                 <p className="premium-eyebrow">{t("secure")}</p>
                 <h1 className="premium-title mt-1.5 text-3xl font-bold text-ink">{t("titleSign")}</h1>
                 <p className="mt-2 text-[13px] text-muted">{t("subSign")}</p>
+                {accountUpdated && <p className="mt-3 text-sm font-semibold text-greenbrand" role="status">{lang === "ar" ? "تم تحديث الحساب. سجّل الدخول ببياناتك الجديدة." : "Compte mis à jour. Connectez-vous avec vos nouveaux identifiants."}</p>}
               </div>
 
               {error && (

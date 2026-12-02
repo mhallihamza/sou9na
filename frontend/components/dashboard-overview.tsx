@@ -5,6 +5,7 @@ import { ActionLink, Badge, Card, DataTable, Notice, PageHeader, StateMessage } 
 import { formatDate, formatDeadline, opportunityHref } from "@/lib/tender-presentation";
 import type { Lang, Opportunity } from "@/lib/types";
 import styles from "./dashboard-overview.module.css";
+import { submissionStatusLabel, type SubmissionStatus } from "@/components/submission-tracking";
 
 export type PreparationOverview = {
   room_count: number;
@@ -13,6 +14,8 @@ export type PreparationOverview = {
     readiness: "ready" | "draft"; reviewed: number; requirements: number; blockers: number; }>;
   documents: Array<{ id: string; title: string; status: string; expiry_date: string | null }>;
   upcoming_tasks: Array<{ reference: string; lot: number; title: string; due_date: string }>;
+  pending_quotes?: number;
+  outcomes?: {reference:string;lot:number;status:SubmissionStatus;submitted_on?:string}[];
 };
 
 function roomHref(reference: string, lot: number) {
@@ -93,8 +96,17 @@ export default function DashboardOverview({ lang, company, recommendations, rele
               </Link></li>)}
             </ul> : <StateMessage title={tr("Aucune alerte sur vos documents et dossiers récents", "لا توجد تنبيهات على وثائقك وملفاتك الأخيرة")}/>}
         </Card>
+        {summary?.pending_quotes ? <Card title={tr("Devis attendus","عروض الأسعار المنتظرة")}>
+          <p className="text-sm">{summary.pending_quotes} {tr("demandes envoyées sans devis enregistré","طلب مُرسل دون عرض سعر مسجّل")}</p>
+        </Card> : null}
       </div>
     </div>
+    {!!summary?.outcomes?.length && <Card title={tr("Suivi des dépôts","متابعة الإيداعات")}>
+      <ul className={styles.timeline}>{summary.outcomes.map(row=><li key={`${row.reference}:${row.lot}`}><Link href={roomHref(row.reference,row.lot)+"&section=submission"}>
+        <strong><bdi>{row.reference}</bdi>{row.lot>0 && ` · ${tr("Lot","الحصة")} ${row.lot}`}</strong>
+        <small>{submissionStatusLabel(row.status,lang)}{row.submitted_on&&` · ${formatDate(row.submitted_on,lang)}`}</small>
+      </Link></li>)}</ul>
+    </Card>}
     <Card id="recent-dossiers" title={tr("Dossiers récents", "الملفات الأخيرة")}
       action={<Link className={styles.link} href="/dashboard?section=dossiers">{tr("Tous mes dossiers", "جميع ملفاتي")}</Link>}>
       {rooms.length ? <DataTable caption={tr("Dossiers récents", "الملفات الأخيرة")}

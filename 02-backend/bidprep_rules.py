@@ -144,7 +144,7 @@ def compare_supplier_offers(quotes, lines, today_value):
                 or any(not row["confirmed_at"] or row["conformity"] != "conforming" for row in rows)):
             continue
         results.append({"id": quote_id, "contact_id": quote["contact_id"], "currency": quote["currency"],
-                        "lead_days": quote["lead_days"], "expires_on": quote["expires_on"],
+                        "lead_days": quote["lead_days"], "expires_on": quote["expires_on"], "warranty":quote.get("warranty"),
                         "total_ht": str(sum(row["unit_cost"] * quantities[row["price_line_id"]] for row in rows))})
     return sorted(results, key=lambda row: (row["currency"], Decimal(row["total_ht"]),
                                             row["lead_days"] is None, row["lead_days"] or 0, str(row["id"])))
@@ -152,8 +152,12 @@ def compare_supplier_offers(quotes, lines, today_value):
 
 def preparation_audit(room, items, pricing, today_value, lines=()):
     issues = []
-    def issue(code, severity, message, source=None):
-        issues.append({"code": code, "severity": severity, "message": message, "source": source})
+    def issue(code, severity, message, source=None, item=None):
+        result = {"code": code, "severity": severity, "message": message, "source": source}
+        if item is not None and "id" in item:
+            result.update(item_id=str(item["id"]),
+                          area=source.get("area", "administrative"), section=source.get("section"))
+        issues.append(result)
 
     important = [day for day in (today_value, room.get("submission_date"), room.get("opening_date")) if day]
     validation_date = max(important)
@@ -166,20 +170,30 @@ def preparation_audit(room, items, pricing, today_value, lines=()):
     if not room.get("scope_reviewed") or not items:
         issue("scope", "blocker", "Valider le périmètre et la liste des pièces à partir du DCE.")
     for item in items:
-        if item["stage"] == "after_selection":
+        if item["stage"] == "after_selection" or item["source"].get("exempt") or item["source"].get("mandatory") is False:
             continue
         status = document_status(item if item.get("document_version_id") else None, validation_date)
         check=item["source"].get("check")
         if item["stage"] == "unclassified":
-            issue("stage", "blocker", item["title"] + " · étape de remise à préciser.", item["source"])
+            issue("stage", "blocker", item["title"] + " · étape de remise à préciser.", item["source"], item)
         elif check == "line_technical":
+            if not lines:
+                issue("technical_sheet","blocker","Articles à identifier dans le bordereau.", item["source"], item)
             for line in lines:
                 if not line.get("technical_reviewed") or document_status(line.get("technical_version"), validation_date) not in {"valid","expiring"}:
-                    issue("technical_sheet","blocker",f"Article {line['number']} · fiche technique à vérifier.",item["source"])
+                    issue("technical_sheet","blocker",f"Article {line['number']} · fiche technique à vérifier.",item["source"], item)
+        elif item["source"].get("section"):
+            if not item.get("section_approved"):
+                issue("proposal_section", "blocker", item["title"] + " · section à rédiger et à vérifier.", item["source"], item)
+        elif item["source"].get("reference_threshold"):
+            if not item.get("reference_versions"):
+                issue("reference_evidence", "blocker", item["title"] + " · références au seuil à vérifier dans l’analyse.", item["source"], item)
         elif check in {"authority","guarantee"} and item.get("document_type")!=check:
-            issue(check,"blocker",item["title"] + " · justificatif correspondant requis.",item["source"])
+            issue(check,"blocker",item["title"] + " · justificatif correspondant requis.",item["source"], item)
+        elif item["source"].get("category") == "submission" and not item["source"].get("document_type") and item.get("confirmation") == "reviewed" and (item.get("comments") or "").strip():
+            continue
         elif status not in {"valid", "expiring"} or item.get("confirmation") != "reviewed":
-            issue("piece", "blocker", item["title"] + " · pièce à joindre ou à contrôler (" + status + ").", item["source"])
+            issue("piece", "blocker", item["title"] + " · pièce à joindre ou à contrôler (" + status + ").", item["source"], item)
     if not pricing["complete"]:
         issue("pricing", "blocker", "Chiffrage incomplet. Vérifier les quantités, prix HT et taux de TVA.")
     return issues

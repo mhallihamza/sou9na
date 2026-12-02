@@ -101,7 +101,7 @@ def distribuer(date_cible: str, company: str | None = None) -> dict[str, Any]:
         with _conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM company_matching_profiles WHERE company_id = %s", (company_id,))
             ent = cur.fetchone()
-        if not ent:
+        if not ent or ent.get("statut") == "suspendu":
             continue
 
         optin = ent.get("canaux_optin") or {}

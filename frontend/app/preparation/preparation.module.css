@@ -7,6 +7,15 @@
 }
 .canvas h2 { margin: 0; }
 .workspaceActions, .libraryFilters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; align-items: start; }
+.libraryWorkspace, .libraryEmbedded, .libraryTool { display: grid; gap: .85rem; min-inline-size: 0; align-items: start; }
+.libraryFilters { margin-block-end: 1rem; }
+@media (min-width: 1240px) {
+  .libraryWorkspace { grid-template-columns: minmax(0, 1fr) minmax(250px, .42fr); }
+  .libraryWorkspace > section { grid-column: 1; grid-row: 1; }
+  .libraryWorkspace > .libraryTool { grid-column: 2; grid-row: 1; }
+  .libraryWorkspace > details[open] { grid-column: 1 / -1; grid-row: 1; }
+  .libraryWorkspace > details[open] + section { grid-column: 1 / -1; grid-row: 2; }
+}
 .workspaceDisclosure { background: white; border: 1px solid var(--edge); border-radius: 12px; padding: 4px 15px; scroll-margin-block-start: 170px; }
 .workspaceDisclosure > summary { cursor: pointer; padding-block: 11px; color: var(--cap-forest); font-weight: 700; }
 .workspaceDisclosure[open] { padding-block-end: 15px; }

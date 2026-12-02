@@ -36,20 +36,13 @@ _utc = timezone.utc
 
 
 def _company_scope(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> str | None:
-    from api import _check
+    from api import _check, require_entreprise
 
     session = _check(creds)
     if session.get("role") == "admin":
         return None
-    if session.get("role") != "entreprise" or not session.get("sub"):
-        raise HTTPException(403, "Accès entreprise requis")
-    rows = db_cps.query(
-        "SELECT company_id FROM company_matching_profiles WHERE lower(email) = %s LIMIT 2",
-        (session["sub"].strip().lower(),),
-    )
-    if len(rows) != 1:
-        raise HTTPException(403, "Profil entreprise introuvable ou ambigu")
-    return rows[0]["company_id"]
+    company = require_entreprise(session)
+    return str(company.get("company_id") or company["id"])
 
 
 def _require_company(requested: str | None, scope: str | None) -> str:

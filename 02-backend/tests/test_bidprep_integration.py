@@ -35,9 +35,11 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert conn.execute("SELECT current_database()").fetchone()["current_database"]=="bidprep_test"
         conn.execute("""CREATE TABLE public.companies(id uuid PRIMARY KEY,name text NOT NULL,email text UNIQUE, status text,plan text);
            CREATE TABLE public.tenders(reference text PRIMARY KEY,reference_officielle text,date_remise date,statut text,
-             montant_mad numeric,lot_details jsonb NOT NULL DEFAULT '[]');
+             montant_mad numeric,lot_details jsonb NOT NULL DEFAULT '[]',objet text DEFAULT 'Matériel QA', organisme text,
+             heure_remise time, lots text[],source_url text,offer_type text);
            CREATE TABLE public.favoris(company_id text, reference text);
-           CREATE TABLE public.tender_documents(reference text, filename text);
+           CREATE TABLE public.scores(company_id text, reference text);
+           CREATE TABLE public.tender_documents(reference text, filename text, id serial, doc_type text, statut text, extracted_text text);
            CREATE TABLE public.company_documents(company_id uuid NOT NULL, sha256 text NOT NULL, filename text NOT NULL,
              pdf bytea NOT NULL, document_type text, issued_on date, expires_on date,
              uploaded_at timestamptz DEFAULT now(), PRIMARY KEY (company_id,sha256));
@@ -45,12 +47,22 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         migration=Path(__file__).resolve().parents[1]/"migrations"/"029_bid_preparation.sql"
         conn.execute(migration.read_text(encoding="utf8"))
         conn.execute(migration.with_name("030_bidprep_private_objects.sql").read_text(encoding="utf8"))
+        conn.execute(migration.with_name("031_bidprep_profile_document_types.sql").read_text(encoding="utf8"))
+        conn.execute(migration.with_name("032_tender_analysis.sql").read_text(encoding="utf8"))
+        conn.execute(migration.with_name("032_tender_analysis.sql").read_text(encoding="utf8"))
+        assert conn.execute("SELECT 1 FROM bidprep.document_types WHERE code='rc'").fetchone()
         for company in (a,b):
             conn.execute("INSERT INTO companies VALUES(%s,'Entreprise QA',%s,'active','pro')",(company,f"{company}@example.invalid"))
             conn.execute("INSERT INTO favoris VALUES(%s,%s)",(str(company),reference))
         conn.execute("INSERT INTO tenders(reference,reference_officielle,date_remise,statut,montant_mad) VALUES(%s,%s,%s,'ouvert',3000)",
                      (reference,reference,due))
-        conn.execute("INSERT INTO tender_documents VALUES(%s,'RC.pdf')",(reference,))
+        conn.execute("INSERT INTO public.scores VALUES(%s,%s)",(str(a),reference))
+        conn.execute("""INSERT INTO tender_documents(reference,filename,doc_type,statut,extracted_text)
+            VALUES(%s,'RC.pdf','RC','extracted',%s)""", (reference, """----- PAGE 1 -----
+Article 6 : Pièces justificatives à fournir
+A. Le dossier administratif
+1- Pour chaque concurrent
+a) Une attestation de régularité fiscale est obligatoire."""))
         monkeypatch.setenv("SOU9NA_BIDPREP","1")
         monkeypatch.setenv("SOU9NA_BIDPREP_ENCRYPTION_KEY","disposable-only-test-encryption-key")
         monkeypatch.setenv("SOU9NA_BIDPREP_OBJECT_ROOT", str(tmp_path))
@@ -81,10 +93,38 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
             assert result.is_success, (url,result.status_code,result.text[:300])
             return result
         assert cli.get(path+"/vault").status_code==401
+        endpoint="/api/tender-analysis"
+        query={"reference":reference,"lot":0}
+        assert cli.get(endpoint,params=query).status_code==401
+        assert cli.get(endpoint,params=query,headers=hb).status_code==404
+        assert cli.post(endpoint+"/run",json={**query,"lot":2},headers=ha).status_code==422
+        initial=cli.post(endpoint+"/run",json=query,headers=ha)
+        assert initial.is_success,initial.text
+        snapshot=initial.json()["analysis"]
+        assert snapshot["eligibility"]=="potentially_eligible"
+        assert cli.post(endpoint+"/run",json=query,headers=ha).json()==initial.json()
+        assert cli.get(endpoint,params=query,headers=ha).headers["cache-control"]=="private, no-store"
+        fiscal=next(item for item in snapshot["requirements"] if item.get("document_type")=="fiscal")
+        assert (fiscal["source"]["pages"],fiscal["status"])==(1,"missing")
+        conn.execute("INSERT INTO public.scores VALUES(%s,%s)",(str(b),reference))
+        assert cli.get(endpoint,params=query,headers=hb).json()=={"analysis":None,"stale":False}
         body={"document_type":"technical","title":"Note de test","issuer":"QA","issue_date":day.isoformat(),
               "expiry_date":(day+timedelta(days=14)).isoformat(),"filename":"faux.pdf",
               "content_base64":base64.b64encode(b"%PDF-1.4\nSynthetic fixture").decode()}
         doc=check("POST","/vault",json=body).json()
+        payload={**query,"source_revision":snapshot["source_revision"],"requirement_key":fiscal["key"],"verified_source":True}
+        assert cli.put(endpoint+"/review",headers=hb,json={**payload,"evidence_version":doc["id"]}).status_code==404
+        assert cli.put(endpoint+"/review",headers=ha,json={**payload,"evidence_version":doc["id"]}).status_code==404
+        reviewed=cli.put(endpoint+"/review",headers=ha,json={**payload,"correction":"Clarifier avec l’acheteur."})
+        assert reviewed.is_success,reviewed.text
+        assert any(item.get("review",{}).get("verified_source") for item in reviewed.json()["analysis"]["requirements"])
+        conn.execute("UPDATE tender_documents SET extracted_text=extracted_text || %s WHERE reference=%s",("\nUne précision officielle.",reference))
+        assert cli.get(endpoint,params=query,headers=ha).json()=={"analysis":None,"stale":True}
+        assert cli.put(endpoint+"/review",headers=ha,json=payload).status_code==409
+        assert check("GET","/overview").json()["documents"][0]["title"] == body["title"]
+        assert check("GET","/overview",hb).json() == {
+            "room_count": 0, "document_attention_count": 0, "documents": [], "rooms": [], "upcoming_tasks": [],
+        }
         duplicate=check("POST","/vault",json={**body,"filename":"autre-nom.pdf"}).json()
         assert duplicate["id"]==doc["id"] and duplicate["already_present"]
         profile_upload={"document_type":"reference","filename":"profil.pdf","content_base64":body["content_base64"]}
@@ -236,13 +276,82 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         assert not objects[0].exists()
         assert send("GET",document_route,{**ha,"X-Vault-Ticket":ticket}).status_code==404
         assert check("GET",route).json()["room"]["readiness"]=="draft"
+        conn.execute(migration.with_name("033_preparation_workspace.sql").read_text(encoding="utf8"))
+        refreshed = check("POST",route+"/requirements/sync").json()
+        fiscal = next(item for item in refreshed["items"] if item["source"].get("document_type")=="fiscal")
+        assert refreshed["workspace_enabled"] and fiscal["source"]["filename"]=="RC.pdf"
+        assert refreshed["progress"]=={"completed":0,"total":1}
+        tax_body={**body,"document_type":"fiscal","filename":"tax.pdf","title":"Attestation fiscale",
+                  "issue_date":(day-timedelta(days=10)).isoformat(),"expiry_date":(day-timedelta(days=1)).isoformat()}
+        expired = check("POST","/vault",json=tax_body).json()
+        check("PATCH",route+"/items/"+fiscal["id"],json={"stage":"submission","document_version_id":expired["id"],"confirmation":"reviewed"})
+        assert check("GET",route).json()["items"][0]["document_status"]=="expired"
+        current = check("POST","/vault",json={**tax_body,"document_id":expired["document_id"],
+            "expiry_date":(day+timedelta(days=90)).isoformat(),"content_base64":base64.b64encode(
+                bidprep_files.pdf("Attestation renouvelée",["Version pour test local"])).decode()}).json()
+        check("PATCH",route+"/items/"+fiscal["id"],json={"stage":"submission","document_version_id":current["id"],"confirmation":"reviewed"})
+        assert check("GET",route).json()["progress"]=={"completed":1,"total":1}
+        section_route=route+"/proposal/methodology"
+        assert send("PUT",section_route,hb,json={"content":"Texte privé","revision":0}).status_code==404
+        section=check("PUT",section_route,json={"content":"Une méthode documentée.","revision":0}).json()
+        assert send("PUT",section_route,json={"content":"Écrasement","revision":0}).status_code==409
+        assert send("PUT",section_route,json={"content":"Autre texte","revision":section["revision"],"approve":True}).status_code==409
+        check("POST",route+"/review-scope")
+        assert send("POST",route+"/approve").status_code==409
+        monkeypatch.setattr(bidprep_api.bidprep_review,"rewrite_sections",
+                            lambda fields,language,**_: {key: value+" Relu." for key,value in fields.items()})
+        assert check("POST",section_route+"/rewrite",json={"content":"Texte","language":"fr"}).json()["content"]=="Texte Relu."
+        check("PUT",section_route,json={"content":section["content"],"revision":section["revision"],"approve":True})
+        assert check("POST",route+"/approve").json()["room"]["readiness"]=="ready"
+        result=check("POST",route+"/export",headers(a,"bidprep-phase3-export"))
+        with ZipFile(BytesIO(result.content)) as archive:
+            assert archive.testzip() is None
+            assert archive.read("00-index/liste-des-documents.pdf").startswith(b"%PDF")
+            assert archive.read("03-financier/bordereau-non-signe.xlsx").startswith(b"PK")
+            with ZipFile(BytesIO(archive.read("02-technique/proposition-technique-relue.docx"))) as word:
+                assert "Une méthode documentée.".encode() in word.read("word/document.xml")
+            assert any(name.startswith("01-administratif/piece-") for name in archive.namelist())
+        check_path=section_route+"/evidence-check"
+        proposal={"content":"Nous avons 15 techniciens et une certification ISO.","revision":0}
+        assert send("POST",check_path,hb,json=proposal).status_code==404
+        assert check("POST",check_path,json=proposal).json()["claims"]==[proposal["content"]]
+        conn.execute(migration.with_name("034_submission_tracking.sql").read_text(encoding="utf8"))
+        tracking=route+"/submission"
+        assert check("GET",tracking).json()=={"available":True,"history":[]}
+        assert send("GET",tracking,hb).status_code==404
+        submission={"revision":0,"status":"submitted","submitted_on":day.isoformat(),"external_reference":"PORTAIL-TEST"}
+        assert send("POST",tracking,hb,json=submission).status_code==404
+        assert send("POST",tracking,json={**submission,"submitted_on":None}).status_code==422
+        assert send("POST",tracking,json={**submission,"submitted_on":due}).status_code==422
+        assert send("POST",tracking,json={**submission,"evidence_version_id":current["id"]}).status_code==404
+        receipt=check("POST","/vault",json={**body,"title":"Reçu de dépôt test","document_type":"submission_receipt",
+            "content_base64":base64.b64encode(bidprep_files.pdf("Reçu de test",["PORTAIL-TEST"])).decode()}).json()
+        submission["evidence_version_id"]=receipt["id"]
+        assert check("POST",tracking,json=submission).json()["history"][0]["status"]=="submitted"
+        assert send("POST",tracking,json=submission).status_code==409
+        result=check("POST",tracking,json={**submission,"revision":1,"status":"under_evaluation"}).json()
+        assert [event["status"] for event in result["history"]]==["under_evaluation","submitted"]
+        assert check("GET","/overview").json()["outcomes"][0]["status"]=="under_evaluation"
+        supplier_path=f"/suppliers/{supplier['id']}"
+        assert send("PATCH",supplier_path,hb,json={"name":"Interdit"}).status_code==404
+        check("PATCH",supplier_path,json={"name":"Fournisseur renommé","categories":["Informatique"]})
+        assert send("GET",supplier_path+"/interactions",hb).status_code==404
+        assert check("GET",supplier_path+"/interactions").json()[0]["received"]==2
+        conn.execute("UPDATE tender_documents SET extracted_text=extracted_text || %s WHERE reference=%s",
+                     ("\nNouvelle précision officielle.",reference))
+        assert check("GET",route).json()["room"]["readiness"]=="draft"
+        assert send("POST",route+"/approve").status_code==409
         conn.execute("CREATE ROLE bidprep_test_rls NOLOGIN")
         conn.execute("GRANT USAGE ON SCHEMA bidprep TO bidprep_test_rls")
         conn.execute("GRANT SELECT ON ALL TABLES IN SCHEMA bidprep TO bidprep_test_rls")
         conn.execute("SET LOCAL ROLE bidprep_test_rls")
         conn.execute("SELECT set_config('sou9na.bid_company', %s, true)", (str(b),))
         assert conn.execute("SELECT id FROM bidprep.preparation_rooms").fetchall() == []
+        assert conn.execute("SELECT section FROM bidprep.proposal_sections").fetchall() == []
+        assert conn.execute("SELECT revision FROM bidprep.submission_events").fetchall() == []
         conn.execute("SELECT set_config('sou9na.bid_company', %s, true)", (str(a),))
         assert len(conn.execute("SELECT id FROM bidprep.preparation_rooms").fetchall()) == 1
+        assert len(conn.execute("SELECT section FROM bidprep.proposal_sections").fetchall()) == 1
+        assert len(conn.execute("SELECT revision FROM bidprep.submission_events").fetchall()) == 2
         conn.execute("RESET ROLE")
         conn.rollback()

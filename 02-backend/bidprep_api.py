@@ -5,7 +5,7 @@ import base64
 import binascii
 from contextlib import contextmanager
 from collections import Counter
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 import json
 import os
@@ -27,9 +27,10 @@ import bidprep_channels
 import bidprep_review
 import bidprep_storage
 import bidprep_supplier_discovery
+import bidprep_workspace as workspace
 from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
 from bidprep_forms import fill_word, model_candidates
-from bidprep_rules import compare_supplier_offers, document_status, preparation_audit, price_totals, requirements, schedule, today
+from bidprep_rules import CASABLANCA, compare_supplier_offers, document_status, preparation_audit, price_totals, requirements, schedule, today
 
 class PreparationRoute(APIRoute):
     def get_route_handler(self):
@@ -230,13 +231,16 @@ class ScheduleImport(SpreadsheetPreview):
     articles: list[Annotated[str, Field(pattern=r"^[0-9A-Za-z_-]{1,20}$")]] = Field(min_length=1,max_length=250)
 
 
-class Supplier(Body):
+class SupplierProfile(Body):
     name: Text
     categories: list[Text] = Field(default_factory=list, max_length=12)
     city: Text | None = None
     notes: str | None = Field(default=None, max_length=800)
     terms: str | None = Field(default=None, max_length=500)
     rating: int | None = Field(default=None, ge=1, le=5)
+
+
+class Supplier(SupplierProfile):
     email: Text | None = None
     phone: str | None = Field(default=None, pattern=r"^\+[1-9]\d{7,14}$")
     purpose_note: str | None = Field(default=None, max_length=600)
@@ -308,6 +312,26 @@ class MemoRewrite(Body):
     language: Literal["fr", "ar"] = "fr"
     sections: dict[Literal["team", "equipment", "methodology", "planning", "quality", "references"],
                    Annotated[str, Field(min_length=1, max_length=2500)]] = Field(min_length=1, max_length=6)
+
+
+class ProposalEdit(Body):
+    content: str = Field(max_length=12000)
+    revision: int = Field(ge=0)
+    approve: bool = False
+
+
+class SubmissionEvent(Body):
+    revision: int = Field(ge=0)
+    status: Literal["preparing", "submitted", "under_evaluation", "awarded", "not_awarded", "cancelled", "archived"]
+    submitted_on: date | None = None
+    external_reference: str | None = Field(default=None, max_length=160)
+    evidence_version_id: UUID | None = None
+    note: str | None = Field(default=None, max_length=800)
+
+
+class ProposalAid(Body):
+    content: str = Field(min_length=1, max_length=2500)
+    language: Literal["fr", "ar"] = "fr"
 
 
 class Preference(Body):
@@ -574,25 +598,54 @@ def touch(conn, cid, room):
                  (cid, room))
 
 
+def sync_requirements(conn, company, room):
+    from tender_analysis_api import _source
+
+    cid = company["id"]
+    room_id = room["id"]
+    revision, facts = _source(conn, company, room["reference"])
+    if revision == room.get("analysis_revision"):
+        return
+    lot = room["lot"] or (facts["lots"][0]["number"] if len(facts["lots"]) == 1 else 0)
+    current = list(workspace.official_items(facts, lot))
+    if current or room.get("analysis_revision"):
+        has_technical_lines = any(item["source"].get("check") == "line_technical" for item in current)
+        conn.execute("""UPDATE bidprep.preparation_items SET source=source || '{"retired":true}'::jsonb
+            WHERE company_id=%s AND room_id=%s AND (%s OR COALESCE(source->>'check','') <> 'line_technical')""",
+            (cid, room_id, has_technical_lines))
+    for item in current:
+        conn.execute("""INSERT INTO bidprep.preparation_items(company_id,room_id,source_key,title,requirement,source,stage)
+            VALUES(%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(company_id,room_id,source_key) DO UPDATE SET source=excluded.source,
+            stage=excluded.stage,confirmation=NULL""",
+            (cid, room_id, item["key"], item["title"], item["requirement"], Jsonb(item["source"]), item["stage"]))
+    conn.execute("""UPDATE bidprep.proposal_sections SET approved_at=NULL,revision=revision+1
+        WHERE company_id=%s AND room_id=%s AND approved_at IS NOT NULL""", (cid, room_id))
+    conn.execute("""UPDATE bidprep.preparation_rooms SET analysis_revision=%s,scope_reviewed=false,readiness='draft'
+        WHERE company_id=%s AND id=%s""", (revision, cid, room_id))
+
+
 def room_data(conn, cid, room_id):
     room = room_row(conn, cid, room_id)
-    items = conn.execute("""SELECT i.*,v.filename,v.issue_date,v.expiry_date,v.expiry_not_applicable,v.scan_status,d.document_type
+    items = conn.execute("""SELECT i.*,v.filename,v.issue_date,v.expiry_date,v.expiry_not_applicable,
+        CASE WHEN d.deleted_at IS NULL THEN v.scan_status END AS scan_status,d.document_type
         FROM bidprep.preparation_items i LEFT JOIN bidprep.document_versions v ON v.company_id=i.company_id
         AND v.id=i.document_version_id LEFT JOIN bidprep.company_documents d ON d.company_id=v.company_id AND d.id=v.document_id
-        WHERE i.company_id=%s AND i.room_id=%s ORDER BY i.created_at,i.title""",
+        WHERE i.company_id=%s AND i.room_id=%s AND COALESCE(i.source->>'retired','false')='false' ORDER BY i.created_at,i.title""",
                          (cid, room_id)).fetchall()
     price = conn.execute("SELECT assumptions FROM bidprep.pricing_sheets WHERE company_id=%s AND room_id=%s", (cid, room_id)).fetchone()
     lines = conn.execute("""SELECT p.*,v.issue_date AS technical_issue,v.expiry_date AS technical_expiry,
                 v.expiry_not_applicable AS technical_no_expiry,v.scan_status AS technical_scan
                 FROM bidprep.price_lines p LEFT JOIN bidprep.document_versions v ON v.company_id=p.company_id AND v.id=p.technical_version_id
                 WHERE p.company_id=%s AND p.room_id=%s ORDER BY length(p.number),p.number""", (cid, room_id)).fetchall()
-    estimate = conn.execute("""SELECT t.date_remise, t.statut, CASE WHEN r.lot=0 THEN t.montant_mad
+    estimate = conn.execute("""SELECT t.date_remise,t.heure_remise,t.organisme,t.statut, CASE WHEN r.lot=0 THEN t.montant_mad
              ELSE (SELECT NULLIF(l->>'estimate_mad','')::numeric FROM jsonb_array_elements(t.lot_details) l
               WHERE l->>'number'=r.lot::text LIMIT 1) END AS amount
         FROM bidprep.preparation_rooms r JOIN public.tenders t ON t.reference=r.reference
         WHERE r.company_id=%s AND r.id=%s""", (cid, room_id)).fetchone()
     if estimate:
         room["submission_date"] = estimate["date_remise"]
+    deadline = {"date": estimate["date_remise"], "time": estimate["heure_remise"]} if estimate else {}
     today_value=today()
     validity_date=max(value for value in (today_value,room["submission_date"],room["opening_date"]) if value is not None)
     for item in items:
@@ -602,7 +655,45 @@ def room_data(conn, cid, room_id):
             "expiry_not_applicable":line["technical_no_expiry"],"scan_status":line["technical_scan"]} if line["technical_version_id"] else None
     assumptions = price["assumptions"] if price else {}
     totals = price_totals(lines, assumptions)
+    supported = workspace.available(conn)
+    sections = conn.execute("""SELECT section,content,revision,approved_at FROM bidprep.proposal_sections
+        WHERE company_id=%s AND room_id=%s ORDER BY section""", (cid, room_id)).fetchall() if supported else []
+    workspace.sections_status(items, sections)
+    if room.get("analysis_revision") and any(item["source"].get("reference_threshold") for item in items):
+        from tender_analysis import _reference_count
+        from tender_analysis_api import _private
+
+        review_lot = room["lot"] or next((item["source"].get("lot") for item in items if item["source"].get("lot")), 0)
+        _, docs, reviews = _private(conn, cid, room["reference"], review_lot, room["analysis_revision"], {})
+        docs = {str(doc["version_id"]): doc for doc in docs}
+        for item in items:
+            threshold = item["source"].get("reference_threshold")
+            review = reviews.get(item["source_key"].removeprefix("analysis:"), {})
+            if not threshold or not (review.get("checked_evidence") and review.get("verified_source")) or review.get("correction"):
+                continue
+            proofs = review.get("reference_proofs") or []
+            amount = estimate["amount"] if estimate else None
+            eligible = [proof["version_id"] for proof in proofs
+                        if _reference_count(threshold, amount, [proof], docs, validity_date)[0] == 1]
+            if len(set(eligible)) >= threshold["minimum_count"]:
+                item["reference_versions"] = sorted(set(eligible))
     audit_results = preparation_audit(room, items, totals, today_value, lines)
+    if supported and not room.get("analysis_revision"):
+        audit_results.insert(0, {"code":"scope","severity":"blocker",
+                                 "message":"Actualisez les exigences du DCE pour ce dossier.","source":None})
+    for line in lines:
+        published = line["source"].get("official_quantity")
+        if published is not None and line["quantity"] is not None and Decimal(published) != line["quantity"]:
+            audit_results.append({"code":"pricing","severity":"blocker",
+                                  "message":f"Article {line['number']} · la quantité de travail diffère de la quantité publiée.",
+                                  "source":line["source"]})
+    if (estimate and estimate["date_remise"] == today_value and estimate["heure_remise"] is not None
+        and datetime.now(CASABLANCA).time() >= estimate["heure_remise"]):
+        audit_results.insert(0, {"code":"deadline","severity":"blocker","message":"Heure limite de remise dépassée.","source":None})
+    for section in sections:
+        if not section["approved_at"] and not any(result.get("section") == section["section"] for result in audit_results):
+            audit_results.append({"code":"proposal_section","area":"technical","section":section["section"],
+                                  "severity":"blocker","message":workspace.SECTIONS[section["section"]] + " · brouillon à vérifier."})
     if estimate and estimate["statut"] != "ouvert":
         audit_results.insert(0, {"code":"closed","severity":"blocker","message":"Consultation fermée.", "source":None})
     documents = conn.execute("""SELECT id,item_id,document_kind,version,fields,provenance,text_content,missing,approved_at,official_filename
@@ -610,7 +701,10 @@ def room_data(conn, cid, room_id):
     rfqs = conn.execute("""SELECT * FROM bidprep.rfqs WHERE company_id=%s AND room_id=%s ORDER BY created_at DESC LIMIT 100""",
                         (cid, room_id)).fetchall()
     readiness = "draft" if any(result["severity"] == "blocker" for result in audit_results) else room["readiness"]
-    return {"room": {**room, "readiness": readiness}, "items": items, "lines": [decimals(row) for row in lines], "assumptions": assumptions,
+    return {"room": {**room, "readiness": readiness}, "items": items,
+            "lines": [{**decimals(row), "line_ht": workspace.line_amount(row)} for row in lines], "assumptions": assumptions,
+            "workspace_enabled": supported, "sections": sections, "progress": workspace.progress(items, audit_results),
+            "deadline": deadline, "buyer": estimate["organisme"] if estimate else None,
             "estimate": str(estimate["amount"]) if estimate and estimate["amount"] is not None else None,
             "pricing": {k: str(v) if isinstance(v, Decimal) else v for k, v in totals.items()},
             "audit": audit_results, "drafts": documents, "rfqs": rfqs, "notice": NOTICE}
@@ -651,9 +745,13 @@ def open_room(body: OpenRoom, company=Depends(access)):
                          (cid, room["id"], item["key"], item["title"], item["requirement"],
                           Jsonb({**item["source"], "initial_stage": item["stage"]}), item["stage"]))
         for line in schedule(actions, evidence_lot):
+            source = {**line["source"], "official_quantity": str(line["quantity"]) if line["quantity"] is not None else None,
+                      "official_designation": line["designation"]}
             conn.execute("""INSERT INTO bidprep.price_lines(company_id,room_id,number,designation,quantity,source)
                  VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-                         (cid, room["id"], line["number"], line["designation"], line["quantity"], Jsonb(line["source"])))
+                         (cid, room["id"], line["number"], line["designation"], line["quantity"], Jsonb(source)))
+        if workspace.available(conn):
+            sync_requirements(conn, company, room_row(conn, cid, room["id"]))
         return room_data(conn, cid, room["id"])
 
 
@@ -666,13 +764,221 @@ def find_room(reference: str = Query(min_length=1, max_length=512),
             "SELECT id FROM bidprep.preparation_rooms WHERE company_id=%s AND reference=%s AND lot=%s",
             (cid, reference, lot),
         ).fetchone()
-        return room_data(conn, cid, existing["id"]) if existing else None
+        return current_room_data(conn, company, existing["id"]) if existing else None
+
+
+@router.get("/overview")
+def preparation_overview(company=Depends(access)):
+    cid = company["id"]
+    current_day = today()
+    with tenant(cid) as conn:
+        active_rooms = """FROM bidprep.preparation_rooms r
+            JOIN public.tenders t ON t.reference=r.reference
+            WHERE r.company_id=%s AND t.statut='ouvert'
+            AND (t.date_remise IS NULL OR t.date_remise >= %s)"""
+        total = conn.execute(
+            "SELECT count(*) AS count " + active_rooms, (cid, current_day),
+        ).fetchone()["count"]
+        recent = conn.execute(
+            "SELECT r.id " + active_rooms + " ORDER BY r.updated_at DESC,r.id LIMIT 5",
+            (cid, current_day),
+        ).fetchall()
+        documents = conn.execute("""SELECT d.id,d.title,v.issue_date,v.expiry_date,
+                v.expiry_not_applicable,v.scan_status
+            FROM bidprep.company_documents d JOIN LATERAL (
+                SELECT issue_date,expiry_date,expiry_not_applicable,scan_status
+                FROM bidprep.document_versions v WHERE v.company_id=d.company_id AND v.document_id=d.id
+                ORDER BY version DESC LIMIT 1
+            ) v ON true WHERE d.company_id=%s AND d.deleted_at IS NULL""", (cid,)).fetchall()
+        attention = []
+        for doc in documents:
+            status = document_status(doc, current_day, limit("EXPIRY_DAYS", 30))
+            if status != "valid":
+                attention.append({"id": doc["id"], "title": doc["title"], "status": status,
+                                  "expiry_date": doc["expiry_date"]})
+        attention.sort(key=lambda doc: (doc["expiry_date"] or current_day, doc["title"], str(doc["id"])))
+        upcoming_tasks = conn.execute("""SELECT r.reference,r.lot,i.title,i.due_date
+            FROM bidprep.preparation_items i
+            JOIN bidprep.preparation_rooms r ON r.company_id=i.company_id AND r.id=i.room_id
+            JOIN public.tenders t ON t.reference=r.reference
+            WHERE i.company_id=%s AND i.stage<>'after_selection' AND i.confirmation IS DISTINCT FROM 'reviewed'
+            AND i.due_date >= %s AND t.statut='ouvert'
+            AND (t.date_remise IS NULL OR t.date_remise >= %s)
+            ORDER BY i.due_date,i.id LIMIT 5""", (cid, current_day, current_day)).fetchall()
+        rooms = []
+        for row in recent:
+            data = room_data(conn, cid, row["id"])
+            room = data["room"]
+            rooms.append({key: room[key] for key in ("reference", "lot", "title", "submission_date", "readiness")} | {
+                "reviewed": data["progress"]["completed"], "requirements": data["progress"]["total"],
+                "blockers": sum(item["severity"] == "blocker" for item in data["audit"]),
+            })
+        result = {"room_count": total, "document_attention_count": len(attention), "documents": attention[:4],
+                "rooms": rooms, "upcoming_tasks": upcoming_tasks}
+        if submission_tracking_available(conn):
+            result["pending_quotes"] = conn.execute("""SELECT count(*) AS total
+                FROM bidprep.rfqs f JOIN bidprep.rfq_recipients r ON r.company_id=f.company_id AND r.rfq_id=f.id
+                WHERE f.company_id=%s AND f.response_due >= %s AND r.state IN ('sent','ambiguous')
+                AND NOT EXISTS (SELECT 1 FROM bidprep.supplier_quotes q
+                  WHERE q.company_id=r.company_id AND q.rfq_id=r.rfq_id AND q.contact_id=r.contact_id)""",
+                (cid,current_day)).fetchone()["total"]
+            result["outcomes"] = conn.execute("""SELECT t.reference,t.lot,e.status,e.submitted_on
+                FROM bidprep.preparation_rooms t JOIN LATERAL (
+                  SELECT status,submitted_on,created_at FROM bidprep.submission_events
+                  WHERE company_id=t.company_id AND room_id=t.id ORDER BY revision DESC LIMIT 1
+                ) e ON true WHERE t.company_id=%s AND e.status IN ('submitted','under_evaluation','awarded','not_awarded','cancelled','archived')
+                ORDER BY e.created_at DESC LIMIT 5""", (cid,)).fetchall()
+        return result
 
 
 @router.get("/rooms/{room_id}")
 def get_room(room_id: UUID, company=Depends(access)):
     with tenant(company["id"]) as conn:
-        return room_data(conn, company["id"], room_id)
+        return current_room_data(conn, company, room_id)
+
+
+def current_room_data(conn, company, room_id):
+    data = room_data(conn, company["id"], room_id)
+    try:
+        require_current_analysis(conn, company, data)
+    except HTTPException as exc:
+        if exc.status_code not in (404, 409):
+            raise
+        data["room"]["readiness"] = "draft"
+        data["audit"].insert(0, {"code":"scope","severity":"blocker","message":"Actualisez les exigences du DCE avant la revue finale."})
+    return data
+
+
+def submission_tracking_available(conn):
+    return conn.execute("SELECT to_regclass('bidprep.submission_events') IS NOT NULL AS available").fetchone()["available"]
+
+
+def submission_events(conn, cid, room_id):
+    return conn.execute("""SELECT e.revision,e.status,e.submitted_on,e.external_reference,e.note,e.created_at,
+        CASE WHEN d.deleted_at IS NULL AND v.scan_status='clean' THEN v.id END AS evidence_version_id,
+        CASE WHEN d.deleted_at IS NULL AND v.scan_status='clean' THEN v.filename END AS evidence_filename
+        FROM bidprep.submission_events e
+        LEFT JOIN bidprep.document_versions v ON v.company_id=e.company_id AND v.id=e.evidence_version_id
+        LEFT JOIN bidprep.company_documents d ON d.company_id=v.company_id AND d.id=v.document_id
+        WHERE e.company_id=%s AND e.room_id=%s ORDER BY e.revision DESC LIMIT 50""", (cid, room_id)).fetchall()
+
+
+@router.get("/rooms/{room_id}/submission")
+def read_submission(room_id: UUID, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        room_row(conn, cid, room_id)
+        available = submission_tracking_available(conn)
+        return {"available":available,"history":submission_events(conn,cid,room_id) if available else []}
+
+
+@router.post("/rooms/{room_id}/submission", status_code=201)
+def record_submission(room_id: UUID, body: SubmissionEvent, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        room_row(conn, cid, room_id)
+        if not submission_tracking_available(conn):
+            raise HTTPException(409, "Le suivi du dépôt doit être activé.")
+        history = submission_events(conn, cid, room_id)
+        previous = history[0] if history else {}
+        if body.revision != previous.get("revision", 0):
+            raise HTTPException(409, "Le suivi a changé. Rechargez le dossier avant de réessayer.")
+        submitted_on = body.submitted_on
+        if submitted_on and submitted_on > today():
+            raise HTTPException(422, "La date déclarée ne peut pas être dans le futur.")
+        if body.status in {"submitted","under_evaluation","awarded","not_awarded"} and not submitted_on:
+            raise HTTPException(422, "Renseignez la date de dépôt déclarée.")
+        if body.status == "preparing" and (submitted_on or body.evidence_version_id):
+            raise HTTPException(422, "Retirez la date et le reçu avant de revenir à la préparation.")
+        if body.evidence_version_id:
+            one(conn, """SELECT 1 FROM bidprep.document_versions v JOIN bidprep.company_documents d
+                ON d.company_id=v.company_id AND d.id=v.document_id WHERE v.company_id=%s AND v.id=%s
+                AND d.deleted_at IS NULL AND v.scan_status='clean' AND d.document_type='submission_receipt'""",
+                (cid, body.evidence_version_id))
+        candidate = (body.status, submitted_on,(body.external_reference or "").strip() or None, body.evidence_version_id,
+                     (body.note or "").strip() or None)
+        if previous and candidate == tuple(previous[key] for key in (
+            "status","submitted_on","external_reference","evidence_version_id","note"
+        )):
+            return {"available":True,"history":history}
+        conn.execute("""INSERT INTO bidprep.submission_events
+            (company_id,room_id,revision,status,submitted_on,external_reference,evidence_version_id,note)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (cid,room_id,body.revision+1,*candidate))
+        approval(conn,company,"record_submission_status",room_id,{"status":body.status,"revision":body.revision+1})
+        return {"available":True,"history":submission_events(conn,cid,room_id)}
+
+
+@router.post("/rooms/{room_id}/requirements/sync")
+def refresh_requirements(room_id: UUID, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        room = room_row(conn, cid, room_id)
+        if not workspace.available(conn):
+            raise HTTPException(409, "Le référentiel de préparation doit être activé.")
+        sync_requirements(conn, company, room)
+        return room_data(conn, cid, room_id)
+
+
+@router.post("/rooms/{room_id}/proposal/{section}/rewrite")
+def rewrite_proposal_section(room_id: UUID, section: str, body: ProposalAid, company=Depends(access)):
+    if section not in workspace.SECTIONS:
+        raise HTTPException(422, "Section inconnue.")
+    cid = company["id"]
+    with tenant(cid) as conn:
+        room_row(conn, cid, room_id)
+        audit(conn, cid, "suggest_proposal_wording", room_id)
+    suggested = bidprep_review.rewrite_sections({section:body.content}, body.language, output_language=body.language)
+    if suggested is None:
+        raise HTTPException(503, "La reformulation n’est pas disponible.")
+    return {"content": suggested[section]}
+
+
+@router.post("/rooms/{room_id}/proposal/{section}/evidence-check")
+def check_proposal_evidence(room_id: UUID, section: str, body: ProposalEdit, company=Depends(access)):
+    if section not in workspace.SECTIONS:
+        raise HTTPException(422, "Section inconnue.")
+    with tenant(company["id"]) as conn:
+        data = current_room_data(conn, company, room_id)
+    items = [item for item in data["items"] if item["source"].get("section")==section]
+    excerpts = " ".join(item["requirement"] for item in items)
+    # Flag business commitments for human review. An amount in the RC is not a proof of company capacity.
+    pattern = re.compile(r"\d|certifi|qualifi|expérience|référence|iso\b|accrédit|garanti|nضمن|شهاد|خبرة|اعتماد", re.I)
+    claims = [sentence.strip()[:280] for sentence in re.split(r"\n+|(?<=[.!?])\s+", body.content)
+              if pattern.search(sentence) and sentence.strip() not in excerpts][:12]
+    return {"claims":claims, "sources":[item["source"] for item in items if item["source"].get("filename")],
+            "linked_proofs":[{"title":item["title"],"filename":item["filename"],"source":item["source"]}
+                for item in data["items"] if item.get("filename") and item.get("confirmation")=="reviewed"
+                and item.get("document_status") in {"valid","expiring"} and item["source"].get("area")=="technical"][:12]}
+
+
+@router.put("/rooms/{room_id}/proposal/{section}")
+def save_proposal_section(room_id: UUID, section: str, body: ProposalEdit, company=Depends(access)):
+    cid = company["id"]
+    content = body.content.strip()
+    if section not in workspace.SECTIONS or not content:
+        raise HTTPException(422, "Sélectionnez une section et renseignez son contenu.")
+    with tenant(cid) as conn:
+        lock_company(conn, cid)
+        room_row(conn, cid, room_id)
+        if not workspace.available(conn):
+            raise HTTPException(409, "L’éditeur de proposition doit être activé.")
+        previous = conn.execute("""SELECT content,revision FROM bidprep.proposal_sections
+            WHERE company_id=%s AND room_id=%s AND section=%s""", (cid, room_id, section)).fetchone()
+        if body.revision != (previous["revision"] if previous else 0):
+            raise HTTPException(409, "Cette section a changé. Rechargez-la avant d’enregistrer.")
+        if body.approve and (not previous or previous["content"] != content):
+            raise HTTPException(409, "Enregistrez la version à relire avant de l’approuver.")
+        section_data = one(conn, """INSERT INTO bidprep.proposal_sections
+            (company_id,room_id,section,content,approved_at) VALUES(%s,%s,%s,%s,CASE WHEN %s THEN now() END)
+            ON CONFLICT(company_id,room_id,section) DO UPDATE SET content=excluded.content,
+            revision=bidprep.proposal_sections.revision+1,approved_at=excluded.approved_at,updated_at=now()
+            RETURNING section,content,revision,approved_at""", (cid, room_id, section, content, body.approve))
+        touch(conn, cid, room_id)
+        if body.approve:
+            approval(conn, company, "approve_proposal_section", room_id, {"section":section,"revision":section_data["revision"]})
+        return section_data
 
 
 @router.put("/rooms/{room_id}/opening")
@@ -702,10 +1008,17 @@ def update_item(room_id: UUID, item_id: UUID, body: ItemEdit, company=Depends(ac
         stage = existing["source"].get("initial_stage")
         if stage in {"submission", "after_selection"} and body.stage != stage:
             raise HTTPException(422, "L’étape établie par le dossier est conservée.")
+        if existing["source"].get("retired") or existing["source"].get("exempt"):
+            raise HTTPException(409, "Cette exigence ne fait pas partie des pièces à renseigner.")
         if body.document_version_id:
-            one(conn, """SELECT v.id FROM bidprep.document_versions v JOIN bidprep.company_documents d
+            document = one(conn, """SELECT d.document_type,v.scan_status FROM bidprep.document_versions v JOIN bidprep.company_documents d
                ON d.company_id=v.company_id AND d.id=v.document_id WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL""",
                 (cid, body.document_version_id))
+            from tender_analysis import evidence_type_matches
+            if document["scan_status"] != "clean" or not evidence_type_matches(
+                existing["source"].get("document_type") or existing["source"].get("check"), document["document_type"]
+            ):
+                raise HTTPException(422, "Ce fichier ne correspond pas à l’exigence ou son contrôle est en attente.")
         item = one(conn, """UPDATE bidprep.preparation_items SET assignee=%s,due_date=%s,comments=%s,
                   document_version_id=%s,stage=%s,confirmation=%s
                   WHERE company_id=%s AND room_id=%s AND id=%s RETURNING *""",
@@ -724,7 +1037,8 @@ def save_line(room_id: UUID, body: PriceLine, company=Depends(access)):
         if body.technical_version_id:
             one(conn,"""SELECT v.id FROM bidprep.document_versions v JOIN bidprep.company_documents d
                  ON d.company_id=v.company_id AND d.id=v.document_id
-                 WHERE v.company_id=%s AND v.id=%s AND d.document_type='technical'""",(cid,body.technical_version_id))
+                 WHERE v.company_id=%s AND v.id=%s AND d.document_type='technical'
+                 AND d.deleted_at IS NULL AND v.scan_status='clean'""",(cid,body.technical_version_id))
         result = one(conn, """INSERT INTO bidprep.price_lines
              (company_id,room_id,number,designation,quantity,unit,unit_price,unit_cost,vat,source,technical_version_id,technical_reviewed)
              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
@@ -816,12 +1130,23 @@ def scope_review(room_id: UUID, company=Depends(access)):
         return room_data(conn, cid, room_id)
 
 
+def require_current_analysis(conn, company, data):
+    if not data["workspace_enabled"]:
+        return
+    from tender_analysis_api import _source
+    room = data["room"]
+    revision, _ = _source(conn, company, room["reference"], parse=False)
+    if room.get("analysis_revision") != revision:
+        raise HTTPException(409, "Actualisez les exigences du DCE avant de poursuivre.")
+
+
 @router.post("/rooms/{room_id}/approve")
 def room_approve(room_id: UUID, company=Depends(access)):
     cid = company["id"]
     with tenant(cid) as conn:
         lock_company(conn, cid)
         data = room_data(conn, cid, room_id)
+        require_current_analysis(conn, company, data)
         if any(issue["severity"] == "blocker" for issue in data["audit"]):
             raise HTTPException(409, "Corrigez les points bloquants avant d’approuver le dossier.")
         conn.execute("UPDATE bidprep.preparation_rooms SET readiness='ready',updated_at=now() WHERE company_id=%s AND id=%s",
@@ -1037,6 +1362,33 @@ def suppliers(offset: int = Query(0, ge=0), size: int = Query(30,ge=1,le=100), c
            WHERE s.company_id=%s AND s.deleted_at IS NULL ORDER BY s.name,s.id LIMIT %s OFFSET %s""", (cid,size,offset)).fetchall()
 
 
+@router.patch("/suppliers/{supplier_id}")
+def edit_supplier(supplier_id: UUID, body: SupplierProfile, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        updated = one(conn, """UPDATE bidprep.suppliers SET name=%s,categories=%s,city=%s,notes=%s,terms=%s,rating=%s
+            WHERE company_id=%s AND id=%s AND deleted_at IS NULL RETURNING id""",
+            (body.name,body.categories,body.city,body.notes,body.terms,body.rating,cid,supplier_id))
+        audit(conn,cid,"edit_supplier",supplier_id)
+        return updated
+
+
+@router.get("/suppliers/{supplier_id}/interactions")
+def supplier_interactions(supplier_id: UUID, company=Depends(access)):
+    cid=company["id"]
+    with tenant(cid) as conn:
+        one(conn,"SELECT id FROM bidprep.suppliers WHERE company_id=%s AND id=%s AND deleted_at IS NULL",(cid,supplier_id))
+        return conn.execute("""SELECT f.id AS rfq_id,r.reference,r.lot,f.response_due,f.state AS rfq_state,p.state,
+            q.received,q.latest_quote
+            FROM bidprep.supplier_contacts c
+            JOIN bidprep.rfq_recipients p ON p.company_id=c.company_id AND p.contact_id=c.id
+            JOIN bidprep.rfqs f ON f.company_id=p.company_id AND f.id=p.rfq_id
+            JOIN bidprep.preparation_rooms r ON r.company_id=f.company_id AND r.id=f.room_id
+            LEFT JOIN LATERAL (SELECT count(*) AS received,max(s.created_at) AS latest_quote FROM bidprep.supplier_quotes s
+                WHERE s.company_id=f.company_id AND s.rfq_id=f.id AND s.contact_id=c.id) q ON TRUE
+            WHERE c.company_id=%s AND c.supplier_id=%s ORDER BY f.created_at DESC LIMIT 50""",(cid,supplier_id)).fetchall()
+
+
 class SupplierSearch(Body):
     category: str = Field(min_length=3, max_length=100, pattern=r"^[^@\r\n<>/]+$")
     city: Literal["Casablanca", "Rabat", "Tanger", "Marrakech", "Agadir", "Fès", "Meknès", "Oujda"]
@@ -1172,7 +1524,7 @@ def rfq_data(conn,cid,rfq_id):
     rfq = rfq_row(conn,cid,rfq_id)
     lines = conn.execute("SELECT price_line_id,snapshot FROM bidprep.rfq_lines WHERE company_id=%s AND rfq_id=%s ORDER BY length(snapshot->>'number'),snapshot->>'number'",
                          (cid,rfq_id)).fetchall()
-    recipients = conn.execute("""SELECT r.contact_id,r.state,r.provider_ref,s.name,c.email,c.phone,c.whatsapp_opt_in,c.opted_out_at
+    recipients = conn.execute("""SELECT r.contact_id,r.state,r.provider_ref,s.name,s.terms,c.email,c.phone,c.whatsapp_opt_in,c.opted_out_at
          FROM bidprep.rfq_recipients r JOIN bidprep.supplier_contacts c ON c.company_id=r.company_id AND c.id=r.contact_id
          JOIN bidprep.suppliers s ON s.company_id=c.company_id AND s.id=c.supplier_id
          WHERE r.company_id=%s AND r.rfq_id=%s ORDER BY s.name""", (cid,rfq_id)).fetchall()
@@ -1432,12 +1784,19 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
     with tenant(cid) as conn:
         lock_company(conn,cid)
         data = room_data(conn,cid,room_id)
+        require_current_analysis(conn, company, data)
         if data["room"]["readiness"] != "ready":
             raise HTTPException(409,"Relancez le contrôle et approuvez le dossier avant l’export.")
         reserve_export(conn,cid,"export_pack",room_id,key)
-        grouped = [item for item in data["items"] if item["stage"]=="submission" and item["document_version_id"]]
+        phase3 = bool(data["room"].get("analysis_revision"))
+        grouped = [item for item in data["items"] if item["stage"]=="submission" and item["document_version_id"]
+                   and not item["source"].get("exempt") and item["confirmation"]=="reviewed"
+                   and item["document_status"] in {"valid","expiring"}]
         organized = bool(grouped) and all(item["source"].get("envelope") in {"administratif","technique","financier"} for item in grouped)
         def member(name,envelope):
+            if phase3:
+                folder = {"administratif":"01-administratif","technique":"02-technique","financier":"03-financier"}.get(envelope,"04-justificatifs")
+                return f"{folder}/{name}"
             return f"{envelope}/{name}" if organized else name
 
         entries = [(member(name,"financier"),content) for name,content in pricing_files(data)]
@@ -1446,26 +1805,41 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
                     "notice": NOTICE, "layout": "Classement indicatif selon les enveloppes citées." if organized else
                     "Dossier à classer selon les enveloppes du RC.",
                     "pieces": [], "drafts": [], "audit": data["audit"]}
+        exported_versions = {}
+
+        def export_evidence(version_id, label, envelope, source):
+            nonlocal used
+            key = str(version_id)
+            name = exported_versions.get(key) if phase3 else None
+            if name is None:
+                row = clean_binary(conn,cid,version_id,encrypt_key())
+                used += len(row["content"])
+                if used > limit("PACK_MIB",40)*1024*1024:
+                    raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")
+                name = member(f"{label}-{safe_filename(row['filename'])[:110]}",envelope)
+                entries.append((name,bytes(row["content"])))
+                exported_versions[key] = name
+            manifest["pieces"].append({"filename":name,"source":source,"acquisition":"Fourni par l’entreprise"})
+
         for index,item in enumerate(grouped,1):
-            row = clean_binary(conn,cid,item["document_version_id"],encrypt_key())
-            used += len(row["content"])
-            if used > limit("PACK_MIB",40)*1024*1024:
-                raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")
-            name=member(f"piece-{index:03}-{safe_filename(row['filename'])[:110]}",item["source"].get("envelope"))
-            entries.append((name,bytes(row["content"])))
-            manifest["pieces"].append({"filename":name,"source":item["source"],"acquisition":"Fourni par l’entreprise"})
+            export_evidence(item["document_version_id"], f"piece-{index:03}", item["source"].get("envelope"), item["source"])
+        for item in data["items"]:
+            for index,version in enumerate(item.get("reference_versions") or [],1):
+                export_evidence(version, f"reference-{str(item['id'])[:8]}-{index:02}", None, item["source"])
         for line in data["lines"]:
             if not line["technical_version_id"] or not line["technical_reviewed"]:
                 continue
-            row=clean_binary(conn,cid,line["technical_version_id"],encrypt_key())
-            used += len(row["content"])
-            if used > limit("PACK_MIB",40)*1024*1024:
-                raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")
-            name=member(f"fiche-{line['number']}-{safe_filename(row['filename'])[:110]}","technique")
-            entries.append((name,bytes(row["content"])))
-            manifest["pieces"].append({"filename":name,"source":line["source"],"acquisition":"Fiche fournie par l’entreprise"})
+            export_evidence(line["technical_version_id"], f"fiche-{line['number']}", "technique", line["source"])
+        seen_drafts = set()
         for draft in data["drafts"]:
             name=f"brouillons/document-non-signe-{draft['id']}.docx"
+            draft_key = (draft["item_id"],draft["document_kind"],draft["official_filename"])
+            if phase3 and draft_key in seen_drafts:
+                continue
+            seen_drafts.add(draft_key)
+            if phase3 and draft["approved_at"]:
+                name = member(f"document-relu-non-signe-{draft['id']}.docx",
+                              "technique" if draft["document_kind"]=="technical_memo" else "administratif")
             if draft["official_filename"]:
                 content=official_content(conn,draft_at(conn,cid,room_id,draft["id"]))
             else:
@@ -1475,6 +1849,22 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
                 raise HTTPException(413,"Le dossier dépasse la taille d’export autorisée.")
             entries.append((name,content))
             manifest["drafts"].append({"filename":name,"source":draft["provenance"],"reviewed":bool(draft["approved_at"])})
+        if phase3 and data["sections"]:
+            name = member("proposition-technique-relue.docx","technique")
+            approved = {section["section"]:section["content"] for section in data["sections"] if section["approved_at"]}
+            lines = ["# Proposition technique", f"Consultation {manifest['reference']} · Lot {manifest['lot'] or 'unique'}",
+                     "Document relu par l’entreprise. Vérification finale et signature à effectuer."]
+            for key,title in workspace.SECTIONS.items():
+                if key in approved:
+                    lines.extend(["## " + title, *approved[key].splitlines()])
+            entries.append((name,docx(lines,structured=True)))
+            manifest["proposal"] = {"filename":name,"sections":list(approved)}
+        if phase3:
+            manifest["layout"] = "Enveloppes de travail. Contrôlez le classement final selon le RC."
+            manifest["index"] = [name for name,_ in entries]
+            entries.append(("00-index/liste-des-documents.pdf",pdf("Index du dossier",[
+                f"{manifest['reference']} · Lot {manifest['lot'] or 'unique'}", NOTICE,*manifest["index"],
+            ])))
         entries.extend([
             ("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2)),
             ("controle.pdf",pdf("Contrôle du dossier", [NOTICE, manifest["layout"], *[

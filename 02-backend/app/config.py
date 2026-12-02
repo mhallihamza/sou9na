@@ -4,6 +4,7 @@
 # =====================================================================
 import os
 from pathlib import Path
+from secrets import token_urlsafe
 
 from dotenv import load_dotenv
 
@@ -125,9 +126,11 @@ def supabase_storage_ready() -> bool:
 APP_URL = os.getenv("APP_URL", "http://localhost:3000")
 
 # --- Auth dashboard (rôles : admin / entreprise) ----------------------
-AUTH_SECRET = os.getenv("AUTH_SECRET", "dev-secret-change-me")  # ⚠️ à changer en prod
+AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip()
+if AUTH_SECRET in {"", "dev-secret-change-me"}:
+    AUTH_SECRET = token_urlsafe(48)
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")        # ⚠️ à changer en prod
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 TOKEN_TTL_HOURS = int(os.getenv("TOKEN_TTL_HOURS", "12"))
 
 # CORS : dashboard en dev (Next.js prend 3001 si 3000 est occupé)

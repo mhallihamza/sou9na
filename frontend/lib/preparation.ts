@@ -26,11 +26,22 @@ export async function preparation<T>(path: string, method = "GET", body?: unknow
   return response.status === 204 ? undefined as T : await response.json() as T;
 }
 
-export async function preparationDownload(path: string, name: string, exporting = false) {
+async function preparationFile(path: string, exporting = false) {
   const vault = path.startsWith("/vault/versions/");
   const grant = vault ? await preparation<{url:string}>(path+"-link","POST") : undefined;
   const ticket = grant?.url.split("#")[1];
-  const response = await send(path, exporting ? "POST" : "GET", undefined, exporting ? window.crypto.randomUUID() : undefined,ticket);
+  return send(path, exporting ? "POST" : "GET", undefined, exporting ? window.crypto.randomUUID() : undefined,ticket);
+}
+
+export async function preparationPdfPreview(version: string) {
+  const response = await preparationFile(`/vault/versions/${encodeURIComponent(version)}/download`);
+  const blob = await response.blob();
+  if (blob.type !== "application/pdf") throw new Error("Aperçu PDF indisponible.");
+  return URL.createObjectURL(blob);
+}
+
+export async function preparationDownload(path: string, name: string, exporting = false) {
+  const response = await preparationFile(path, exporting);
   const url = URL.createObjectURL(await response.blob());
   const link = window.document.createElement("a");
   link.href = url;

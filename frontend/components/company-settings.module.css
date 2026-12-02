@@ -1,0 +1,18 @@
+.layout { display: grid; gap: 1.25rem; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.stack { min-inline-size: 0; display: grid; gap: 1rem; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: .75rem; }
+.metric { padding: .9rem 1rem; border: 1px solid #dbe6df; border-radius: .75rem; background: #fff; min-inline-size: 0; }
+.metric strong { display: block; color: #123d30; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.metric span { color: #4e6259; font-size: .82rem; }
+.nav { display: flex; flex-wrap: wrap; gap: .4rem; padding: .35rem; border-radius: .75rem; border: 1px solid #dbe6df; background: #fff; }
+.nav button { padding: .65rem .85rem; border-radius: .5rem; font-size: .85rem; font-weight: 650; }
+.nav button[aria-pressed="true"] { background: #e5f0e9; color: #123d30; box-shadow: inset 0 -2px #176247; }
+.form { display: grid; gap: .85rem; margin-block-start: .85rem; }
+.field { display: grid; gap: .35rem; font-size: .85rem; font-weight: 650; }
+.channel { display: flex; align-items: center; gap: .85rem; padding: .9rem 0; border-block-end: 1px solid #dbe6df; }
+.channel input { margin-inline-start: auto; inline-size: 1.2rem; block-size: 1.2rem; flex-shrink: 0; accent-color: #176247; }
+.channel bdi { overflow-wrap: anywhere; }
+.channel .channelText { display: grid; min-inline-size: 0; gap: .15rem; }
+.inlineActions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.tableCard { min-inline-size: 0; }
+@media (min-width: 1180px) { .layout { grid-template-columns: minmax(0, 1.8fr) minmax(270px, 1fr); } }

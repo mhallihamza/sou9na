@@ -38,6 +38,8 @@ async function noOverflow(page, label) {
       let alertsMode="ready";
       let supplierMode="ready";
       let pendingPage;
+      let digestChannels={channel_email:true,channel_whatsapp:false};
+      let accountPhone="+212600000001";
       await ctx.route("**/api/**",async route=>{
         const name=new URL(route.request().url()).pathname;
         const reply=data=>route.fulfill({json:data});
@@ -53,7 +55,20 @@ async function noOverflow(page, label) {
           return reply(detail);
         }
         if(name==="/api/opportunity-archive") return route.fulfill({contentType:"application/pdf",body:pdf});
+        if(name==="/api/account/digest-channels") {
+          digestChannels=route.request().postDataJSON();
+          return reply(digestChannels);
+        }
+        if(name==="/api/account/credentials") {
+          const input=route.request().postDataJSON();
+          assert.equal(input.current_password,"test-current-password");
+          accountPhone=input.phone;
+          digestChannels={...digestChannels,channel_whatsapp:false};
+          return reply({sign_in_required:false});
+        }
+        if(name==="/api/account/email/request") return reply({email:route.request().postDataJSON().email});
         if(name==="/api/profile") return reply({name:feed.company.nom,sectors:[],regions:[],keywords:[],size:"pme",
+          email:"demo@example.invalid",phone:accountPhone,...digestChannels,
           budget_min:null,budget_max:null,max_guarantee:null,certifications:[],qualification:null,experience_years:null});
         if(name==="/api/sectors" || name==="/api/profile/documents") return reply([]);
         if(name.endsWith("/capabilities")) return reply({enabled:true});
@@ -121,7 +136,7 @@ async function noOverflow(page, label) {
 
       const destinations=[
         ["/offres","catalog"], ["/dashboard?section=dossiers","saved"], ["/dashboard?section=profile","profile"],
-        ["/dashboard?section=alerts","digest"], [routeDetail,"dossier"],
+        ["/dashboard?section=alerts","digest"], ["/dashboard?section=settings","settings"], [routeDetail,"dossier"],
         ["/source?reference="+reference+"&filename=RC.pdf&page=4","source"],
         ["/preparation?view=vault","vault"], ["/preparation?view=suppliers","suppliers"],
         ["/preparation?view=alerts","reminders"], ["/preparation?reference="+reference+"&lot=2","prep-entry"],
@@ -132,11 +147,54 @@ async function noOverflow(page, label) {
         await ws.waitFor();
         await ws.locator("main h1").first().waitFor();
         if(name==="catalog") await page.locator("article").first().waitFor();
-        if(name==="dossier") await page.locator("#decision").waitFor();
+        if(name==="dossier") {
+          await page.locator("#decision").waitFor();
+          await page.locator('nav a[href="#documents"]').click();
+          await page.locator("#documents").waitFor();
+          assert(!(await page.locator("#decision").isVisible()));
+          await page.goBack();
+          await page.locator("#decision").waitFor();
+        }
         if(name==="source") await page.locator("iframe.source-preview").waitFor();
+        if(name==="profile") {
+          const activity=page.getByRole("button",{name:ar?"النشاط والتأهيلات":"Activité et qualifications",exact:true});
+          await activity.click();
+          assert.equal(await activity.getAttribute("aria-pressed"),"true");
+          assert(!(await page.locator("#profile-identity").isVisible()));
+          assert(await page.locator("#profile-activity").isVisible());
+        }
+        if(name==="settings") {
+          await page.locator('input[autocomplete="new-password"]').first().waitFor();
+          assert.equal(await page.locator('input[type="email"]').count(),1);
+          assert.equal(await page.locator('input[type="tel"]').inputValue(),"+212600000001");
+          const phone=page.locator("form").filter({has:page.locator('input[type="tel"]')});
+          await phone.locator('input[type="tel"]').fill("+212600000003");
+          await phone.locator('input[type="password"]').fill("test-current-password");
+          await phone.getByRole("button",{name:ar?"احفظ الرقم":"Enregistrer le numéro"}).click();
+          await page.getByText(ar?"تم حفظ الرقم.":"Numéro enregistré.",{exact:true}).waitFor();
+          assert.equal(await phone.locator('input[type="tel"]').inputValue(),"+212600000003");
+          const email=page.locator("form").filter({has:page.locator('input[type="email"]')});
+          await email.locator('input[type="email"]').fill("new@example.invalid");
+          await email.locator('input[type="password"]').fill("test-current-password");
+          await email.getByRole("button",{name:ar?"أرسل رمز التأكيد":"Envoyer un code de confirmation"}).click();
+          await page.locator('input[autocomplete="one-time-code"]').waitFor();
+        }
+        if(name==="digest") {
+          const whatsapp=page.getByRole("checkbox",{name:/WhatsApp/});
+          await whatsapp.check();
+          await page.getByRole("button",{name:ar?"احفظ القنوات":"Enregistrer les canaux",exact:true}).click();
+          await page.getByText(ar?"تم حفظ التفضيلات.":"Préférences enregistrées.",{exact:true}).waitFor();
+          await page.reload();
+          await whatsapp.waitFor();
+          assert(await whatsapp.isChecked(),"Delivery preference persisted");
+        }
         if(name==="vault") {
           await page.getByText("Attestation de régularité CNSS",{exact:true}).waitFor();
           assert.equal(await page.getByRole("button",{name:ar?"تعديل بيانات الوثيقة":"Modifier les informations"}).count(),0);
+          await page.locator('a[href$="#company-evidence"]').click();
+          await page.locator("#company-evidence").waitFor();
+          await page.goto(base+url);
+          await page.getByText("Attestation de régularité CNSS",{exact:true}).waitFor();
         }
         if(name==="suppliers") await page.getByText("Fournisseur de démonstration",{exact:true}).waitFor();
         if(name==="saved" || name==="digest") {

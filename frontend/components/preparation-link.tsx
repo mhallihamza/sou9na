@@ -5,9 +5,10 @@ import { useEffect, useState } from "react";
 import { preparation } from "@/lib/preparation";
 import type { Lang, Opportunity } from "@/lib/types";
 
-export function preparationHref(offer: Opportunity) {
+export function preparationHref(offer: Opportunity, section?: string) {
   const query = new URLSearchParams({ reference: offer.id });
   if (offer.multi_lot && offer.best_lot != null) query.set("lot", String(offer.best_lot));
+  if (section) query.set("section", section);
   return "/preparation?" + query;
 }
 

@@ -9,15 +9,16 @@ export function hasSubmissionPlan(offer: Opportunity, actions: OpportunityAction
     item.reference_requirement || item.technical_delivery || item.electronic_submission));
 }
 
-export default function SubmissionPlan({ offer, actions, lang }: {
+export default function SubmissionPlan({ offer, actions, lang, fixedLot }: {
   offer: Opportunity;
   actions: OpportunityAction[];
   lang: Lang;
+  fixedLot?: number;
 }) {
   const ar = lang === "ar";
   const lots = offer.lots || [];
   const [selected, setSelected] = useState<number>();
-  const lot = lots.find(item => item.number === (selected ?? offer.best_lot)) ?? lots[0];
+  const lot = lots.find(item => item.number === (fixedLot ?? selected ?? offer.best_lot)) ?? lots[0];
   const scoped = actions.filter(item => item.lot == null || item.lot === lot?.number);
   const references = scoped.filter(item => item.reference_requirement)
     .sort((a, b) => Number(b.lot != null) - Number(a.lot != null));
@@ -49,7 +50,7 @@ export default function SubmissionPlan({ offer, actions, lang }: {
         <h2 id="submission-plan-title">{ar ? "خطوات إيداع العرض" : "Plan de dépôt"}</h2>
         <p>{ar ? "ما الذي يجب تحضيره، وأين ومتى يتم تسليمه." : "Pièces à réunir, modalités de remise et échéance."}</p>
       </div>
-      {lots.length > 1 && <label className={styles.lot}>
+      {lots.length > 1 && fixedLot === undefined && <label className={styles.lot}>
         {ar ? "الحصة" : "Lot"}
         <select value={lot?.number} onChange={event => setSelected(Number(event.target.value))}>
           {lots.map(item => <option value={item.number} key={item.number}>{item.number}{item.title ? ` — ${item.title}` : ""}</option>)}

@@ -22,6 +22,7 @@ const fixed="2026-12-15";
     pricing:{ht:"0",vat:"0",ttc:"0",profit:null,margin:null,complete:false},audit:[{code:"pricing",severity:"blocker",message:"Chiffrage incomplet."}]};
   let uploaded=false, followed=false, complete=false, approved=false, opened=0, supplierSaved=false, section=null, proofLinked=false;
   let documentTitle="Justificatif QA";
+  let tracking=[];
   const currentRoom=()=>({...room,room:{...row,readiness:approved?"ready":"draft"},sections:section?[section]:[],
     lines:complete?[{id:"one",number:"1",designation:"Poste de travail",unit:"U",quantity:"2",unit_price:"100.00",line_ht:"200.00",vat:"20"}]:[],
     progress:{completed:Number(proofLinked)+Number(!!section?.approved_at),total:2},
@@ -53,6 +54,11 @@ const fixed="2026-12-15";
     return route.fulfill({json:{id:"doc",version_id:"v1",title:documentTitle}});
    }
    if(p==="/vault/versions/v1/review")return route.fulfill({json:{readable_sections:2,missing_fields:[],ai_status:"not_requested",findings:[]}});
+   if(p==="/vault/versions/v1/download-link")return route.fulfill({json:{url:"/vault/test#ticket"}});
+   if(p==="/vault/versions/v1/download"){
+    assert.equal(route.request().headers()["x-vault-ticket"],"ticket");
+    return route.fulfill({contentType:"application/pdf",body:Buffer.from("%PDF-1.4\nQA")});
+   }
    if(p==="/suppliers/discover"){
     assert.equal(route.request().postDataJSON().city,"Casablanca");
     assert.equal(route.request().postDataJSON().category,"Switch réseau");
@@ -87,6 +93,15 @@ const fixed="2026-12-15";
     return route.fulfill({json:{}});
    }
    if(p==="/rooms/room-test/pricing/lines"){complete=true; return route.fulfill({json:{}});}
+   if(p==="/rooms/room-test/submission"){
+    if(route.request().method()==="POST"){
+     const event=route.request().postDataJSON();
+     assert.equal(event.revision,tracking.length);
+     tracking=[{...event,revision:tracking.length+1,created_at:"2026-12-01T13:00:00Z"},...tracking];
+    }
+    return route.fulfill({json:{available:true,history:tracking}});
+   }
+   if(p==="/rooms/room-test/proposal/technical/evidence-check")return route.fulfill({json:{claims:["15 techniciens"],sources:[],linked_proofs:[]}});
    if(p==="/rooms/room-test/proposal/technical"){
     const request=route.request().postDataJSON();
     assert.equal(request.revision,section?.revision??0);
@@ -117,6 +132,9 @@ const fixed="2026-12-15";
   await page.getByRole("button",{name:ar?"إيداع الوثيقة":"Déposer la pièce"}).click();
   await page.getByText("Justificatif QA",{exact:true}).waitFor();
   await page.getByText(ar?"إدارة الوثيقة":"Gérer la pièce",{exact:true}).click();
+  await page.getByRole("button",{name:ar?"معاينة PDF":"Aperçu PDF"}).click();
+  await page.locator("iframe").first().waitFor();
+  await page.getByRole("button",{name:ar?"أغلق المعاينة":"Fermer l’aperçu"}).click();
   await page.getByRole("button",{name:ar?"تعديل بيانات الوثيقة":"Modifier les informations",exact:true}).click();
   const metadataForm=page.locator("form").filter({has:page.getByRole("button",{name:ar?"احفظ التعديلات":"Enregistrer les modifications",exact:true})});
   assert.equal(await metadataForm.locator('input[type=file]').count(),0);
@@ -131,7 +149,7 @@ const fixed="2026-12-15";
   await page.getByRole("button",{name:ar?"ابدأ التحضير":"Démarrer la préparation",exact:true}).click();
   const steps=page.getByRole("navigation",{name:ar?"مراحل التحضير":"Étapes de préparation",exact:true});
   await steps.waitFor();
-  assert.equal(await steps.getByRole("button").count(),5);
+  assert.equal(await steps.getByRole("button").count(),6);
   await page.getByRole("heading",{name:ar?"نظرة عامة":"Vue d’ensemble"}).waitFor();
   if(!ar){
    await shot("01-overview");
@@ -186,6 +204,14 @@ const fixed="2026-12-15";
   await review.click();
   await exportPack.waitFor();
   assert.equal(opened,1,"an existing room must resume with no new POST");
+  await steps.getByRole("button",{name:ar?"تتبّع الإيداع":"Suivi du dépôt",exact:true}).click();
+  await page.locator('select[name=status]').selectOption("submitted");
+  await page.locator('input[name=date]').fill("2026-12-01");
+  await page.locator('input[name=reference]').fill("PORTAIL-QA");
+  await page.getByRole("button",{name:ar?"احفظ الحالة المصرّح بها":"Enregistrer l’état déclaré"}).click();
+  await page.getByText(ar?"تم حفظ التتبّع.":"Suivi enregistré.",{exact:true}).waitFor();
+  assert.equal(tracking[0].status,"submitted");
+  await shot(ar?"submission-rtl":"submission-fr");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
   if(!ar){
    await page.goto(origin+"/preparation?reference=TEST-UI%2F2026&section=devis");
@@ -202,7 +228,7 @@ const fixed="2026-12-15";
   }
   assert.deepEqual(faults,[]);
   await ctx.close();
-  console.log("PASS", ar?"AR RTL (390px)":"FR (1440px)", "vault upload and selector, dossier, five areas, proposal save, pricing, approval and ZIP");
+  console.log("PASS", ar?"AR RTL (390px)":"FR (1440px)", "vault preview and upload, dossier, proposal, pricing, approval, ZIP and submission tracking");
  }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -14,6 +14,8 @@ import { preparation } from "@/lib/preparation";
 import { DashboardIcon } from "./dashboard-icon";
 import styles from "./dashboard.module.css";
 import CompanyEvidence from "@/components/company-evidence";
+import CompanySettings, { DigestDelivery, WorkspaceMetrics } from "@/components/company-settings";
+import settingsStyles from "@/components/company-settings.module.css";
 import CompanySidebar, { companyTabs, type CompanyTab } from "@/components/company-sidebar";
 import { formatDate as fmtDate, formatRegion, opportunityHref, deadlineTimestamp, decisionAmounts, formatMoney, tenderDecision } from "@/lib/tender-presentation";
 import { followingLabels, verdictLabels } from "@/lib/tender-i18n";
@@ -357,7 +359,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const router = useRouter();
   const searchParams = useSearchParams();
   const section = searchParams.get("section");
-  const tab: CompanyTab = !catalog && (section === "dossiers" || section === "profile" || section === "alerts") ? section : "feed";
+  const tab: CompanyTab = !catalog && (section === "dossiers" || section === "profile" || section === "alerts" || section === "settings") ? section : "feed";
   const search = catalog ? searchParams.get("q")?.slice(0, 180) || "" : "";
   const [opps, setOpps] = useState<Opp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -486,6 +488,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
 
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
+  const [profileArea, setProfileArea] = useState<"identity"|"activity"|"finance"|"evidence">("identity");
   const [profileError, setProfileError] = useState("");
   const [fName, setFName] = useState("");
   const [fSector, setFSector] = useState("");
@@ -504,6 +507,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   useEffect(() => {
     if (tab !== "profile") return;
     let current = true;
+    if (window.location.hash === "#company-evidence") setProfileArea("evidence");
     setProfileBusy(true);
     setProfileError("");
     void api.sectors().then((options) => { if (current) setProfileSectors(options); }).catch(() => {});
@@ -706,7 +710,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   const headerEl = (
     <CompanyHeader lang={lang} onLanguage={toggleLang} company={authenticated} companyId={companyId} companyName={companyName}>
       <Link href="/dashboard">{loc("Espace entreprise", "مساحة الشركة")}</Link><span aria-hidden="true">/</span>
-      <strong aria-current="page">{navigation.find(([id]) => id === tab)?.[1]}</strong>
+      <strong aria-current="page">{tab === "settings" ? loc("Paramètres du compte", "إعدادات الحساب") : navigation.find(([id]) => id === tab)?.[1]}</strong>
     </CompanyHeader>
   );
   const relevant = closingOffers.map(({ offer }) => offer).filter(offer => {
@@ -938,15 +942,25 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
   // ---------------------------------------------------------- profil
   const profileEl = (
     <section className="space-y-5 pb-8">
-      <PageHeader title={t("profileHeading")} icon={<DashboardIcon name="building"/>} action={profile && <ActionLink href="#company-evidence">
-          {profileText("Gérer les justificatifs", "إدارة الوثائق الداعمة")}
+      <PageHeader title={t("profileHeading")} icon={<DashboardIcon name="building"/>} action={<ActionLink href="/dashboard?section=settings">
+          {profileText("Paramètres du compte", "إعدادات الحساب")}
         </ActionLink>}>
           <p>{profileText(
             "Renseignez vos capacités pour évaluer les lots. Préparez vos justificatifs pour répondre aux consultations qui vous intéressent.",
             "أدخل قدرات شركتك لتقييم الحصص، وجهّز وثائقك للمشاركة في طلبات العروض التي تهمك.",
           )}</p>
       </PageHeader>
-      <div className="space-y-6 rounded-2xl border border-line bg-white p-4 shadow-sm sm:p-6">
+      {profile && <>
+        <WorkspaceMetrics items={[
+          {label:profileText("Identifiants administratifs saisis", "المعرّفات الإدارية المدخلة"),value:[profile.ice,profile.rc,profile.if_fiscal,profile.cnss_number].filter(Boolean).length},
+          {label:profileText("Zones d’intervention", "مناطق العمل"),value:profile.regions?.length ?? 0},
+          {label:profileText("Certifications déclarées", "الشهادات المصرّح بها"),value:profile.certifications?.length ?? 0},
+        ]}/>
+        <nav aria-label={profileText("Sections du profil", "أقسام الملف التعريفي")} className={settingsStyles.nav}>{([
+          ["identity","Identité","الهوية"], ["activity","Activité et qualifications","النشاط والتأهيلات"], ["finance","Capacité financière","القدرة المالية"], ["evidence","Justificatifs","الوثائق الداعمة"],
+        ] as const).map(([key,fr,ar])=><button key={key} type="button" aria-pressed={profileArea===key} onClick={()=>setProfileArea(key)}>{profileText(fr,ar)}</button>)}</nav>
+      </>}
+      <div hidden={profileArea==="evidence" && !!profile} className="space-y-6 rounded-2xl border border-line bg-white p-4 shadow-sm sm:p-6">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -957,7 +971,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           {profileError && <p role="alert" className="text-xs text-red-700">{profileError}</p>}
           {!profile && profileBusy && <p role="status" className="text-sm text-muted">{profileText("Chargement du profil…", "جارٍ تحميل الملف…")}</p>}
           <fieldset disabled={!profile || profileBusy} className="min-w-0 space-y-6 disabled:opacity-60 [&_input]:min-h-11 [&_select]:min-h-11">
-            <section aria-labelledby="profile-identity" className="space-y-3">
+            <section hidden={profileArea!=="identity"} aria-labelledby="profile-identity" className="space-y-3">
               <div>
                 <h3 id="profile-identity" className="font-display text-xl font-bold text-ink">{profileText("Identité administrative", "الهوية الإدارية")}</h3>
                 <p className="mt-1 text-sm text-muted">{profileText("Utilisez les identifiants figurant sur vos documents officiels.", "استعمل المعرّفات الواردة في وثائق شركتك الرسمية.")}</p>
@@ -965,7 +979,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
               <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-xs font-bold text-ink">
               {t("profileNameLabel")}
-              <input required value={fName} onChange={(e) => setFName(e.target.value)}
+              <input required={profileArea==="identity"} value={fName} onChange={(e) => setFName(e.target.value)}
                 className="mt-1 w-full bg-paper/50 border border-line rounded px-3 py-2 text-xs font-semibold text-ink" />
             </label>
             {([
@@ -983,7 +997,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
             ))}
               </div>
             </section>
-            <section aria-labelledby="profile-activity" className="space-y-3 border-t border-line pt-5">
+            <section hidden={profileArea!=="activity"} aria-labelledby="profile-activity" className="space-y-3">
               <h3 id="profile-activity" className="font-display text-xl font-bold text-ink">{profileText("Activité et qualifications", "النشاط والتأهيلات")}</h3>
               <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-xs font-bold text-ink">
@@ -1034,7 +1048,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
             </label>
               </div>
             </section>
-            <section aria-labelledby="profile-finance" className="space-y-3 border-t border-line pt-5">
+            <section hidden={profileArea!=="finance"} aria-labelledby="profile-finance" className="space-y-3">
               <div>
                 <h3 id="profile-finance" className="font-display text-xl font-bold text-ink">{profileText("Capacité financière", "القدرة المالية")}</h3>
                 <p className="mt-1 text-sm text-muted">{profileText("Indiquez la fourchette de marchés que vous visez et le montant de la caution que vous pouvez mobiliser par lot.", "حدّد نطاق قيمة الصفقات التي تستهدفها ومبلغ الضمان الذي يمكنك توفيره لكل حصة.")}</p>
@@ -1068,7 +1082,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           </div>
         </form>
       </div>
-      {profile && <CompanyEvidence lang={lang} vaultEnabled={preparationEnabled} />}
+      {profile && profileArea==="evidence" && <CompanyEvidence lang={lang} vaultEnabled={preparationEnabled} />}
     </section>
   );
 
@@ -1079,7 +1093,8 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
         action={preparationEnabled && <ActionLink href="/preparation?view=alerts">{loc("Rappels de dossier", "تذكيرات الملفات")}{arrow}</ActionLink>}>
         <p>{loc("Consultez les opportunités repérées dans votre veille quotidienne.", "اطّلع على الفرص التي رصدتها المتابعة اليومية.")}</p>
       </PageHeader>
-      <Card id="daily-digest" title={loc("Synthèse quotidienne", "الملخص اليومي")} icon={<DashboardIcon name="bell"/>}
+      <div className={settingsStyles.layout}>
+      <Card id="daily-digest" title={loc("Dernière synthèse", "آخر ملخص")} icon={<DashboardIcon name="bell"/>}
         action={digestInfo?.date && <time className="text-sm text-muted" dateTime={digestInfo.date}>{fmtDate(digestInfo.date,lang)}</time>}>
         {loading ? <StateMessage state="loading" title={loc("Chargement de la synthèse…", "جارٍ تحميل الملخص…")}/>
           : apiError ? <StateMessage state="error" title={loc("La synthèse est temporairement indisponible.", "الملخص غير متاح مؤقتًا.")}>
@@ -1099,6 +1114,8 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
           <ActionLink href="/offres">{loc("Consulter les opportunités","عرض الفرص")}</ActionLink>
         </StateMessage>}
       </Card>
+      {authenticated && <DigestDelivery lang={lang}/>}
+      </div>
     </section>
   );
 
@@ -1161,6 +1178,7 @@ export default function DashboardWorkspace({ catalog = false }: { catalog?: bool
         {tab === "dossiers" && !loading && !apiError && dossiersEl}
         {tab === "profile" && profileEl}
         {tab === "alerts" && alertsEl}
+        {tab === "settings" && <CompanySettings lang={lang}/>}
       </main>
 
       <footer className={styles.footer}>{t("footer")}</footer>
