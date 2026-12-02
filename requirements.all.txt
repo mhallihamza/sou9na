@@ -12,6 +12,7 @@ python-dotenv>=1.0
 langgraph>=0.2.0
 mcp>=1.2,<2
 pypdf>=4.2
+reportlab>=4,<5
 PyMuPDF>=1.24.3,<2
 fonttools>=4
 pytesseract>=0.3.13
