@@ -44,13 +44,26 @@ def test_delay_penalty_extracts_only_documented_terms():
 
 
 def test_concierge_uses_authenticated_company_when_client_omits_company(monkeypatch):
+    import bidprep_concierge
+    import concierge_tenders
     import dashboard_api
-    from fastapi import HTTPException
-    import pytest
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
+    monkeypatch.setattr(concierge_tenders, "reply", lambda *args: None)
+    monkeypatch.setattr(bidprep_concierge, "preparation_reply", lambda *args: None)
     monkeypatch.setattr(dashboard_api, "repondre", lambda message, company, date: {"texte": company})
     monkeypatch.setattr(dashboard_api, "trace", lambda *args: None)
-    assert dashboard_api.chat("Question", scope="company-a")["texte"] == "company-a"
-    with pytest.raises(HTTPException) as exc:
-        dashboard_api.chat("Question", company_id="company-b", scope="company-a")
-    assert exc.value.status_code == 403
+
+    app = FastAPI()
+    app.include_router(dashboard_api.routeur)
+    app.dependency_overrides[dashboard_api._company_scope] = lambda: "company-a"
+
+    with TestClient(app) as client:
+        response = client.post("/api/chat", params={"message": "Question"})
+        assert response.status_code == 200
+        assert response.json()["texte"] == "company-a"
+        assert response.headers["Cache-Control"] == "private, no-store"
+
+        rejected = client.post("/api/chat", params={"message": "Question", "company_id": "company-b"})
+        assert rejected.status_code == 403
