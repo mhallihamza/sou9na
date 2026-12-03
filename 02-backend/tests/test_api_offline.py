@@ -37,6 +37,41 @@ def test_http_error_has_correlated_log_without_query_string(monkeypatch):
     assert records[0][3] >= 0
 
 
+def test_public_tender_search_filters_and_hides_private_fields(monkeypatch):
+    from datetime import date
+
+    from app import db
+
+    def search(**filters):
+        assert filters == {
+            "q": "maintenance", "sector": "services", "region": "Rabat",
+            "offer_type": "consultation", "date_to": date(2027, 12, 31),
+            "sort": "deadline", "limit": 3, "offset": 2,
+        }
+        return [
+            {"reference": "1", "objet": "Maintenance", "score": 100,
+             "source_url": "https://www.marchespublics.gov.ma/avis"},
+            {"reference": "2", "source_url": "https://internal.example/dossier"},
+            {"reference": "3"},
+        ]
+
+    monkeypatch.setattr(db, "public_tenders_list", search)
+    response = client.get("/api/public/tenders", params={
+        "q": " maintenance ", "sector": "services", "region": "Rabat",
+        "offer_type": "consultation", "date_to": "2027-12-31", "sort": "deadline",
+        "limit": 2, "offset": 2,
+    })
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["has_more"] is True
+    assert len(data["items"]) == 2
+    assert data["items"][0]["source_url"] == "https://www.marchespublics.gov.ma/avis"
+    assert "score" not in data["items"][0]
+    assert data["items"][1]["source_url"] is None
+    assert client.get("/api/public/tenders", params={"limit": 100}).status_code == 422
+
+
 def test_webhook_verify_wrong_token():
     r = client.get("/webhook", params={
         "hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "123456",

@@ -26,6 +26,7 @@ const nextConfig = {
       // La landing premium (design éditorial) est servie à la racine.
       beforeFiles: [
         { source: "/", destination: "/landing.html" },
+        { source: "/offres.html", destination: "/landing.html" },
         { source: "/api/run", destination: `${API_ORIGIN}/run` },
         { source: "/api/run/:batchId", destination: `${API_ORIGIN}/run/:batchId` },
         ...SANS_PREFIXE.map((segment) => ({

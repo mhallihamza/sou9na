@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
@@ -1157,6 +1157,50 @@ def get_opportunities(
 # -----------------------------------------------------------------------
 # Tenders (offres brutes scrapées du portail national)
 # -----------------------------------------------------------------------
+
+@app.get("/api/public/tenders/filters")
+def get_public_tender_filters() -> dict[str, list[str]]:
+    return db.public_tender_filters()
+
+
+@app.get("/api/public/tenders")
+def get_public_tenders(
+    q: str | None = Query(None, max_length=120),
+    sector: str | None = Query(None, max_length=80),
+    region: str | None = Query(None, max_length=80),
+    offer_type: Literal["appel_offres", "consultation", "bon_de_commande"] | None = None,
+    date_to: date | None = None,
+    sort: Literal["relevance", "recent", "deadline"] = "relevance",
+    limit: int = Query(12, ge=1, le=24),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    rows = db.public_tenders_list(
+        q=q.strip() if q else None,
+        sector=sector.strip() if sector else None,
+        region=region.strip() if region else None,
+        offer_type=offer_type, date_to=date_to, sort=sort, limit=limit + 1, offset=offset,
+    )
+    items = []
+    for row in rows[:limit]:
+        try:
+            source = urlsplit(row.get("source_url") or "")
+            safe_source = (
+                source.scheme == "https"
+                and source.hostname in {"marchespublics.gov.ma", "www.marchespublics.gov.ma",
+                                        "aomaroc.com", "www.aomaroc.com"}
+                and not source.username and not source.password
+            )
+        except ValueError:
+            safe_source = False
+        items.append({
+            **{key: row.get(key) for key in (
+                "reference", "objet", "organisme", "secteur", "region", "offer_type",
+                "date_remise", "heure_remise",
+            )},
+            "source_url": row.get("source_url") if safe_source else None,
+        })
+    return {"items": items, "has_more": len(rows) > limit, "offset": offset, "limit": limit}
+
 
 @app.get("/tenders")
 def get_tenders(

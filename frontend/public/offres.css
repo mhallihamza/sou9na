@@ -1,0 +1,161 @@
+.public-tender-filters {
+  padding: clamp(14px, 3vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+
+.public-tender-searchbar,
+.public-tender-refinements {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+}
+
+.public-tender-searchbar {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.public-tender-searchbar .btn {
+  min-width: 135px;
+}
+
+.public-tender-refinements {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  margin-top: 16px;
+}
+
+.public-tender-types:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.public-tender-filters .public-tender-type-field[hidden] {
+  display: none;
+}
+
+.public-tender-refinements:has(.public-tender-type-field[hidden]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+
+.public-tender-types button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 7px 14px;
+  background: var(--white);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.public-tender-types button[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--greenbg);
+  color: var(--green);
+}
+
+.public-tender-reset {
+  min-height: 47px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.public-tender-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 22px 0 14px;
+}
+
+.public-tender-filters input,
+.public-tender-filters select {
+  width: 100%;
+  min-width: 0;
+  min-height: 47px;
+  color: var(--ink);
+}
+
+.public-tender-filters input {
+  padding: 9px 11px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#publicTenderStatus {
+  margin: 0 0 8px;
+}
+
+.public-tender-results {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.public-tender-card {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  background: var(--white);
+  border-block-start: 3px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.public-tender-card a {
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.public-tender-card h3 {
+  font-size: 1rem;
+  line-height: 1.4;
+  margin-bottom: 8px;
+}
+
+.public-tender-label {
+  font-size: .76rem;
+  color: var(--green);
+  font-weight: 700;
+  margin-bottom: 7px;
+}
+
+.public-tender-card p:not(.public-tender-label) {
+  font-size: .84rem;
+  margin-bottom: 8px;
+}
+
+.public-tender-pages:not([hidden]) {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+@media (max-width: 1000px) {
+  .public-tender-refinements {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .public-tender-results {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 440px) {
+  .public-tender-searchbar,
+  .public-tender-refinements {
+    grid-template-columns: 1fr;
+  }
+
+  .public-tender-toolbar {
+    flex-wrap: wrap;
+    align-items: start;
+  }
+}

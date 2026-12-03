@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import psycopg
@@ -501,6 +501,70 @@ def tenders_list(*, sector: str | None = None, region: str | None = None,
     sql += " ORDER BY tenders.date_remise NULLS LAST, tenders.cree_le DESC LIMIT %s OFFSET %s"
     params.extend([limit, offset])
     return query(sql, tuple(params))
+
+
+_PUBLIC_TENDER_DEADLINE = (
+    " AND date_remise + coalesce(heure_remise, time '23:59:59')"
+    " > (now() AT TIME ZONE 'Africa/Casablanca')"
+)
+
+
+def public_tender_filters() -> dict[str, list[str]]:
+    where, params = _tenders_where(statut="ouvert")
+    rows = query(
+        "SELECT array_agg(DISTINCT btrim(secteur) ORDER BY btrim(secteur))"
+        " FILTER (WHERE char_length(btrim(secteur)) BETWEEN 1 AND 80) AS sectors,"
+        " array_agg(DISTINCT btrim(region) ORDER BY btrim(region))"
+        " FILTER (WHERE char_length(btrim(region)) BETWEEN 1 AND 80) AS regions"
+        " FROM tenders" + where + _PUBLIC_TENDER_DEADLINE,
+        tuple(params),
+    )
+    return {key: rows[0][key] or [] for key in ("sectors", "regions")}
+
+
+def public_tenders_list(*, sector: str | None = None, region: str | None = None,
+                        offer_type: str | None = None, q: str | None = None,
+                        date_to: date | None = None, sort: str = "relevance", limit: int = 12,
+                        offset: int = 0) -> list[dict[str, Any]]:
+    where, params = _tenders_where(
+        offer_type=offer_type, statut="ouvert",
+        date_to=date_to.isoformat() if date_to else None,
+    )
+    # Use the same folding for input and stored text, without a DB extension.
+    def fold(sql: str) -> str:
+        return f"translate(lower({sql}), 'àâäáçéèêëîïíôöóùûüúÿ', 'aaaaceeeeiiiooouuuuy')"
+
+    for field, value in (("secteur", sector), ("region", region)):
+        if value:
+            column = fold(f"coalesce({field}, '')")
+            where += f" AND strpos({column}, {fold('%s')}) > 0"
+            params.append(value)
+    search_text = fold("concat_ws(' ', objet, organisme, reference, reference_officielle)")
+    terms = (q or "").split()[:12]
+    for term in terms:
+        where += f" AND strpos({search_text}, {fold('%s')}) > 0"
+        params.append(term)
+
+    ordering = "date_publication DESC NULLS LAST, date_remise, heure_remise NULLS LAST"
+    if sort == "deadline":
+        ordering = "date_remise, heure_remise NULLS LAST"
+    elif sort == "relevance" and terms:
+        reference = fold("coalesce(nullif(reference_officielle, ''), reference)")
+        title = fold("coalesce(objet, '')")
+        ordering = (
+            f"({reference} = {fold('%s')}) DESC,"
+            f" (strpos({title}, {fold('%s')}) > 0) DESC, " + ordering
+        )
+        params.extend([" ".join(terms)] * 2)
+    sql = (
+        "SELECT coalesce(nullif(reference_officielle, ''), reference) AS reference,"
+        " objet, organisme, secteur, region, offer_type, date_remise, heure_remise, source_url"
+        " FROM tenders" + where
+        + _PUBLIC_TENDER_DEADLINE
+        + f" ORDER BY {ordering}, tenders.reference"
+        " LIMIT %s OFFSET %s"
+    )
+    return query(sql, (*params, limit, offset))
 
 
 def tenders_count(*, sector: str | None = None, region: str | None = None,
