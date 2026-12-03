@@ -17,6 +17,9 @@ MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "codestral-latest")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "mistral").strip().lower()
 EVERYAPI_API_KEY = os.getenv("EVERYAPI_API_KEY", "")
 EVERYAPI_MODEL = os.getenv("EVERYAPI_MODEL", "claude-haiku-4-5")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
+DOCUMENT_REVIEW_LLM_PROVIDER = os.getenv("DOCUMENT_REVIEW_LLM_PROVIDER", "").strip().lower()
 # Tarification LLM (USD / million de tokens) pour le coût d'observabilité.
 LLM_PRICE_INPUT = float(os.getenv("LLM_PRICE_INPUT", "0.3"))
 LLM_PRICE_OUTPUT = float(os.getenv("LLM_PRICE_OUTPUT", "0.9"))
@@ -26,12 +29,13 @@ LLM_PRICE_OUTPUT = float(os.getenv("LLM_PRICE_OUTPUT", "0.9"))
 LLM_ENABLED = True
 
 
-def llm_key_present() -> bool:
-    return bool(EVERYAPI_API_KEY if LLM_PROVIDER == "everyapi" else MISTRAL_API_KEY)
+def llm_key_present(provider: str | None = None) -> bool:
+    return bool({"everyapi": EVERYAPI_API_KEY, "openrouter": OPENROUTER_API_KEY,
+                 "mistral": MISTRAL_API_KEY}.get(provider or LLM_PROVIDER))
 
 
-def llm_ready() -> bool:
-    return llm_key_present() and LLM_ENABLED
+def llm_ready(provider: str | None = None) -> bool:
+    return llm_key_present(provider) and LLM_ENABLED
 
 
 # --- Canal WhatsApp (Cloud API Meta) ---------------------------------

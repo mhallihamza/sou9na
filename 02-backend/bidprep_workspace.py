@@ -1,5 +1,6 @@
 """Adapt the existing official analysis to a lot preparation workspace."""
 from decimal import Decimal
+from bidprep_rules import ADMIN_HEADINGS
 
 SECTIONS = {
     "understanding": "Compréhension du marché",
@@ -53,13 +54,14 @@ def official_items(facts, lot):
         if category == "submission" and title in {"Présentation des dossiers des concurrents et pièces justificatives à fournir",
                                                    "Dépôt des plis des concurrents"}:
             title = row["original"][:108].rstrip() + ("…" if len(row["original"]) > 108 else "")
+        heading = row["description"] if folded(row["description"]) in ADMIN_HEADINGS else None
         yield {
             "key": "analysis:" + row["key"],
             "title": title,
             "requirement": row["original"],
             "stage": stage,
             "source": {**row["source"], "initial_stage": stage, "area": area, "section": section,
-                       "category": category, "document_type": kind, "lot": row["lot"],
+                       "category": category, "document_type": kind, "lot": row["lot"], "section_heading": heading,
                        "mandatory": False if row.get("field") == "execution" else row["mandatory"],
                        "exempt": bool(row.get("exempt")), "check": "line_technical" if per_line else
                        kind if kind in {"authority", "guarantee"} else None,
@@ -78,7 +80,8 @@ def sections_status(items, sections):
 
 def progress(items, audit):
     mandatory = [item for item in items if item["stage"] != "after_selection" and
-                 not item["source"].get("exempt") and item["source"].get("mandatory", True) is True]
+                 not item["source"].get("exempt") and not item["source"].get("guidance")
+                 and item["source"].get("applicable") is not False and item["source"].get("mandatory", True) is True]
     unresolved = {issue.get("item_id") for issue in audit if issue["severity"] == "blocker"}
     return {"completed": sum(str(item["id"]) not in unresolved for item in mandatory), "total": len(mandatory)}
 

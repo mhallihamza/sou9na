@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { opportunityHref, sourceHref } from "@/lib/tender-presentation";
 import type { ChatResponse, Lang } from "@/lib/types";
 
 type Message = {
   role: "user" | "assistant";
   texte: string;
   citation?: ChatResponse["citation"];
+  citations?: ChatResponse["citations"];
+  opportunities?: ChatResponse["donnees"]["opportunities"];
   hitl?: boolean;
   preparation?: { url: string; label: string };
 };
@@ -16,13 +19,13 @@ const SUGGESTIONS: Record<Lang, string[]> = {
   fr: [
     "Quels sont mes risques prioritaires ?",
     "Montre mes meilleures opportunités",
-    "Où en est la preuve documentaire ?",
+    "Comment améliorer mes chances sur ce lot ?",
     "Fais-moi la synthèse du jour",
   ],
   ar: [
     "ما أبرز المخاطر؟",
     "أرني أفضل الفرص",
-    "ما وضع الوثائق؟",
+    "كيف أزيد فرصي في هذه الحصة؟",
     "لخص لي اليوم",
   ],
 };
@@ -30,7 +33,7 @@ const SUGGESTIONS: Record<Lang, string[]> = {
 const LABELS: Record<Lang, Record<string, string>> = {
   fr: {
     title: "Concierge CapMarchés",
-    subtitle: "Réponses traçables, sans hallucination",
+    subtitle: "Analyse des lots et sources du DCE",
     placeholder: "Posez votre question…",
     send: "Envoyer",
     thinking: "Analyse en cours…",
@@ -43,8 +46,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
       "Bonjour. Je peux vous expliquer les risques d'un dossier, le classement des offres, la synthèse du jour ou l'état des preuves documentaires.",
   },
   ar: {
-    title: "مساعد سوكنة",
-    subtitle: "إجابات موثقة وبدون تخمين",
+    title: "مساعد CapMarchés",
+    subtitle: "تحليل الحصص ومصادر ملف المناقصة",
     placeholder: "اطرح سؤالك…",
     send: "إرسال",
     thinking: "جارٍ التحليل…",
@@ -73,6 +76,7 @@ export default function ChatPanel({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const finRef = useRef<HTMLDivElement | null>(null);
+  const lastTender = useRef<{reference:string; lot?:number} | undefined>(undefined);
 
   useEffect(() => {
     finRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -85,13 +89,26 @@ export default function ChatPanel({
     setInput("");
     setBusy(true);
     try {
-      const reponse = await api.chat(question, companyId);
+      const query = new URLSearchParams(window.location.search);
+      const pageReference = query.get("reference");
+      const pageLot = query.get("lot");
+      const previous = lastTender.current;
+      const context = pageReference
+        ? {reference:pageReference,lot:pageLot && /^\d{1,3}$/.test(pageLot) ? Number(pageLot)
+          : previous?.reference===pageReference ? previous.lot : undefined}
+        : previous;
+      const reponse = await api.chat(question, companyId, undefined, {...context,language:lang});
+      if (reponse.donnees?.reference) lastTender.current = {
+        reference:reponse.donnees.reference, lot:reponse.donnees.lot,
+      };
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
           texte: reponse.texte,
           citation: reponse.citation,
+          citations: reponse.citations,
+          opportunities: reponse.donnees?.opportunities,
           hitl: reponse.hitl,
           preparation: typeof reponse.donnees?.preparation_url === "string" && reponse.donnees.preparation_url.startsWith("/preparation?")
             && typeof reponse.donnees.preparation_label === "string"
@@ -162,6 +179,25 @@ export default function ChatPanel({
                       {m.citation.pages ? ` (${m.citation.pages})` : ""}
                     </div>
                   )}
+                  {!!m.citations?.length && <ol aria-label={t.source} className="mt-2 space-y-2 border-t border-line pt-2 text-[11px]">
+                    {m.citations.map((source,index)=><li key={index}>
+                      <a href={sourceHref(source.reference,source.filename,source.pages)} target="_blank" rel="noreferrer"
+                        className="font-semibold text-greenbrand underline" dir="auto">
+                        [{index+1}] {source.filename} {source.article ? `· ${source.article} ` : ""}· p. {source.pages}
+                      </a>
+                      {source.excerpt && <details className="mt-1 text-muted">
+                        <summary>{lang==="ar"?"المقتطف الرسمي":"Extrait officiel"}</summary>
+                        <p dir="auto">{source.excerpt}</p>
+                      </details>}
+                    </li>)}
+                  </ol>}
+                  {!!m.opportunities?.length && <ul className="mt-2 flex flex-wrap gap-2 border-t border-line pt-2">
+                    {m.opportunities.map(offer=><li key={`${offer.reference}:${offer.lot ?? 0}`}>
+                      <a className="font-semibold text-greenbrand underline" href={opportunityHref(offer.reference)}>
+                        {offer.label}{offer.lot ? ` · ${lang==="ar"?"الحصة":"lot"} ${offer.lot}` : ""}
+                      </a>
+                    </li>)}
+                  </ul>}
                 </div>
               </div>
             ))}

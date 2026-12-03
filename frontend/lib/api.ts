@@ -173,9 +173,10 @@ export const api = {
     );
   },
 
-  chat(message: string, companyId?: string, date?: string) {
+  chat(message: string, companyId?: string, date?: string,
+    context?: {reference?:string; lot?:number; language?:"fr"|"ar"}) {
     return request<ChatResponse>(
-      `/api/chat${params({ message, company_id: companyId, date })}`,
+      `/api/chat${params({ message, company_id: companyId, date, ...context })}`,
       { method: "POST" },
     );
   },

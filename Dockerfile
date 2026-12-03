@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app:/app/02-backend:/app/04-langgraph:/app/04-langgraph/agents:/app/04-langgraph/inspecteur:/app/04-langgraph/regisseur:/app/03-agentic-ai/compagnon:/app/05-mcp-server/base-donnees:/app/05-mcp-server/canaux
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl \
+ && apt-get install -y --no-install-recommends curl tesseract-ocr tesseract-ocr-fra tesseract-ocr-ara \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -24,7 +24,7 @@ CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
 FROM runtime AS inspecteur
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium nodejs npm poppler-utils tesseract-ocr tesseract-ocr-fra \
+ && apt-get install -y --no-install-recommends chromium nodejs npm poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
  && npm install --prefix /opt/sou9na-browser --omit=dev playwright-core@1.65.1
 ENV DOCUMENT_CHROMIUM_PATH=/usr/bin/chromium \

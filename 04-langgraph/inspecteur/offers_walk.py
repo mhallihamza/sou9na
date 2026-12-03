@@ -131,7 +131,7 @@ def _parse_rows(html: str) -> list[dict[str, Any]]:
         place = _after_label(lines, r"Lieu d.exécution\b",
                              ("AOO", "AOJR", "Référence", "Détail"))
         amount = _after_label(lines, r"Estimation TTC[^:]*",
-                              ("Acheteur", "Date", "Lieu"))
+                              ("Caution", "Acheteur", "Date", "Lieu"))
         close_date, close_time = bid_deadline(block)
         deadline = close_date.isoformat() if close_date else None
 
@@ -162,7 +162,8 @@ def parse_amount(txt: str | None) -> float | None:
     """7 256 110,80 / 55.000,00 / 1 500 000 -> float (None sinon)."""
     if not txt:
         return None
-    s = re.sub(r"[^\d,.\-]", "", str(txt)).replace(",", ".")
+    estimate = re.split(r"\bcaution\b", str(txt), maxsplit=1, flags=re.I)[0]
+    s = re.sub(r"[^\d,.\-]", "", estimate).replace(",", ".")
     if s.count(".") > 1:
         parts = s.split(".")
         s = "".join(parts[:-1]) + "." + parts[-1]

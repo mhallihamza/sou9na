@@ -49,7 +49,7 @@ def test_isolation_approval_quotes_and_export(monkeypatch, tmp_path):
         conn.execute(migration.with_name("030_bidprep_private_objects.sql").read_text(encoding="utf8"))
         conn.execute(migration.with_name("031_bidprep_profile_document_types.sql").read_text(encoding="utf8"))
         conn.execute(migration.with_name("032_tender_analysis.sql").read_text(encoding="utf8"))
-        conn.execute(migration.with_name("032_tender_analysis.sql").read_text(encoding="utf8"))
+        conn.execute(migration.with_name("036_vault_scan_reason.sql").read_text(encoding="utf8"))
         assert conn.execute("SELECT 1 FROM bidprep.document_types WHERE code='rc'").fetchone()
         for company in (a,b):
             conn.execute("INSERT INTO companies VALUES(%s,'Entreprise QA',%s,'active','pro')",(company,f"{company}@example.invalid"))
@@ -64,11 +64,12 @@ A. Le dossier administratif
 1- Pour chaque concurrent
 a) Une attestation de régularité fiscale est obligatoire."""))
         monkeypatch.setenv("SOU9NA_BIDPREP","1")
+        monkeypatch.setenv("SOU9NA_BIDPREP_WRITES_PER_MINUTE", "100")
         monkeypatch.setenv("SOU9NA_BIDPREP_ENCRYPTION_KEY","disposable-only-test-encryption-key")
         monkeypatch.setenv("SOU9NA_BIDPREP_OBJECT_ROOT", str(tmp_path))
         monkeypatch.setattr(bidprep_api.db,"connect",lambda:conn)
         monkeypatch.setattr(bidprep_api.db,"putconn",lambda _conn:None)
-        monkeypatch.setattr(bidprep_files,"scan",lambda _content:"clean")
+        monkeypatch.setattr(bidprep_files,"scan",lambda _content:bidprep_files.ScanResult("clean"))
         source={"reference":reference,"filename":"RC.pdf","article":"Article 6","pages":"8"}
         note={"title":"Note sur les moyens humains et techniques","action":"Décrivez vos moyens.",
               "category":"technical_proof","status":"document","lot":None,"source":source}
@@ -151,6 +152,26 @@ a) Une attestation de régularité fiscale est obligatoire."""))
         assert check("GET",document_route,{**ha,"X-Vault-Ticket":ticket}).content.startswith(b"%PDF")
         objects=list(tmp_path.rglob("*.pgp"))
         assert len(objects)==1 and b"%PDF" not in objects[0].read_bytes()
+        retry_pdf = b"%PDF-1.4\nQuarantined fixture"
+        with monkeypatch.context() as scanners:
+            scanners.setattr(bidprep_files, "scan", lambda _: bidprep_files.ScanResult("quarantined", "scanner_unavailable"))
+            pending = check("POST", "/vault", json={
+                **body, "content_base64": base64.b64encode(retry_pdf).decode(),
+            }).json()
+            scan_url = f"/vault/versions/{pending['id']}"
+            assert pending["scan_reason"] == "scanner_unavailable"
+            assert send("POST", scan_url + "/download-link").status_code == 404
+            assert send("POST", scan_url + "/rescan", hb).status_code == 404
+            scanners.setattr(bidprep_api, "scan", lambda _: bidprep_files.ScanResult("quarantined", "scanner_timeout"))
+            assert check("POST", scan_url + "/rescan").json()["scan_reason"] == "scanner_timeout"
+
+            def clean_retry(content):
+                assert content == retry_pdf
+                return bidprep_files.ScanResult("clean")
+
+            scanners.setattr(bidprep_api, "scan", clean_retry)
+            assert check("POST", scan_url + "/rescan").json() == {"scan_status": "clean", "scan_reason": None}
+            assert check("POST", scan_url + "/download-link").is_success
         legacy_pdf=b"%PDF-1.4\nLegacy profile fixture"
         legacy_hash=sha256(legacy_pdf).hexdigest()
         conn.execute("""INSERT INTO public.company_documents (company_id,sha256,filename,pdf,document_type,issued_on,expires_on)

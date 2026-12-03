@@ -8,7 +8,7 @@ import sys
 import uuid
 from datetime import date as _date, datetime as _datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -944,15 +944,24 @@ def _concierge_agentic_d_abord() -> bool:
 
 
 @routeur.post("/chat")
-def chat(message: str = Query(..., min_length=1),
+def chat(response: Response, message: str = Query(..., min_length=1, max_length=1200),
          company_id: str | None = None, date: str | None = None,
+         reference: str | None = Query(None, max_length=512),
+         lot: int | None = Query(None, ge=0, le=999),
+         language: Literal["fr", "ar"] | None = None,
          scope: str | None = Depends(_company_scope)) -> dict[str, Any]:
     """Utilise le même moteur local que le service CONCIERGE A2A."""
     company_id = _require_company(company_id, scope)
+    response.headers["Cache-Control"] = "private, no-store"
     request_id = f"chat-{uuid.uuid4().hex[:12]}"
     if scope is not None:
         from bidprep_concierge import preparation_reply
+        from concierge_tenders import reply
 
+        if result := reply(message, scope, date, reference, lot, language):
+            trace("concierge_flow", "ok", request_id, scope, None,
+                  [{"agent": "concierge_db_rag", "duration_s": 0.0}])
+            return result
         result = preparation_reply(message, scope)
         if result is not None:
             return result

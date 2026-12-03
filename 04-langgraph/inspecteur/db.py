@@ -303,7 +303,7 @@ def upsert_offer(*, reference: str, organisme: str, objet: str, secteur: str,
         ON CONFLICT (reference) DO UPDATE SET
             organisme=EXCLUDED.organisme, objet=EXCLUDED.objet,
             secteur=EXCLUDED.secteur, region=EXCLUDED.region,
-            montant_mad=EXCLUDED.montant_mad,
+            montant_mad=COALESCE(EXCLUDED.montant_mad, tenders.montant_mad),
             date_remise=EXCLUDED.date_remise, date_collecte=EXCLUDED.date_collecte,
             heure_remise=COALESCE(EXCLUDED.heure_remise,
                 CASE WHEN tenders.date_remise = EXCLUDED.date_remise THEN tenders.heure_remise END),

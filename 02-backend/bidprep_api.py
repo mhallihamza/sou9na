@@ -28,9 +28,9 @@ import bidprep_review
 import bidprep_storage
 import bidprep_supplier_discovery
 import bidprep_workspace as workspace
-from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, spreadsheet_rows, xlsx, zip_entries
+from bidprep_files import DOCX, MAX_FILE, bounded_pdf_rows, docx, intake, pdf, safe_filename, scan, spreadsheet_rows, xlsx, zip_entries
 from bidprep_forms import fill_word, model_candidates
-from bidprep_rules import CASABLANCA, compare_supplier_offers, document_status, preparation_audit, price_totals, requirements, schedule, today
+from bidprep_rules import CASABLANCA, administrative_checklist, compare_supplier_offers, document_status, effective_applicability, preparation_audit, price_totals, requirements, schedule, today
 
 class PreparationRoute(APIRoute):
     def get_route_handler(self):
@@ -308,6 +308,11 @@ class ReviewRequest(Body):
     language: Literal["fr", "ar"] = "fr"
 
 
+class ItemDocumentReview(Body):
+    version_id: UUID
+    language: Literal["fr", "ar"] = "fr"
+
+
 class MemoRewrite(Body):
     language: Literal["fr", "ar"] = "fr"
     sections: dict[Literal["team", "equipment", "methodology", "planning", "quality", "references"],
@@ -346,7 +351,7 @@ class Preference(Body):
 @router.get("/capabilities")
 def capabilities(company=Depends(session)):
     return {"enabled": entitled(company), "max_file_bytes": MAX_FILE, "rfq_email": bidprep_channels.available(),
-            "document_ai": entitled(company) and config.llm_ready(),
+            "document_ai": entitled(company) and config.llm_ready(config.DOCUMENT_REVIEW_LLM_PROVIDER),
             "supplier_discovery": entitled(company) and bidprep_supplier_discovery.search_enabled()}
 
 
@@ -356,7 +361,7 @@ def vault(offset: int = Query(0, ge=0), size: int = Query(30, ge=1, le=100), com
     with tenant(cid) as conn:
         types = conn.execute("SELECT * FROM bidprep.document_types ORDER BY category,code").fetchall()
         docs = conn.execute("""SELECT d.id,d.title,d.document_type,v.id AS version_id,v.version,v.filename,v.sha256,
-                 v.issuer,v.issue_date,v.expiry_date,v.expiry_not_applicable,v.notes,v.scan_status
+                 v.issuer,v.issue_date,v.expiry_date,v.expiry_not_applicable,v.notes,v.scan_status,v.scan_reason
           FROM bidprep.company_documents d JOIN LATERAL (
             SELECT * FROM bidprep.document_versions WHERE company_id=d.company_id AND document_id=d.id
             ORDER BY version DESC LIMIT 1) v ON true
@@ -368,13 +373,20 @@ def vault(offset: int = Query(0, ge=0), size: int = Query(30, ge=1, le=100), com
         return {"types": types, "documents": docs}
 
 
+def validate_document_dates(issue_date: date | None, expiry_date: date | None, no_expiry: bool) -> None:
+    if issue_date and issue_date > today():
+        raise HTTPException(422, "La date d’émission ne peut pas être dans le futur.")
+    if expiry_date and no_expiry:
+        raise HTTPException(422, "Effacez la date d’expiration ou décochez la validité sans échéance.")
+    if issue_date and expiry_date and expiry_date < issue_date:
+        raise HTTPException(422, "La date d’expiration doit être égale ou postérieure à la date d’émission.")
+
+
 @router.post("/vault", status_code=201)
 def upload(body: Upload, company=Depends(access)):
     cid = company["id"]
     key = encrypt_key()
-    if (body.issue_date and body.issue_date > today()) or (body.expiry_date and
-            (body.expiry_not_applicable or (body.issue_date and body.expiry_date < body.issue_date))):
-        raise HTTPException(422, "Dates de la pièce incompatibles.")
+    validate_document_dates(body.issue_date, body.expiry_date, body.expiry_not_applicable)
     try:
         content = base64.b64decode(body.content_base64, validate=True)
     except (ValueError, binascii.Error) as error:
@@ -387,18 +399,18 @@ def upload(body: Upload, company=Depends(access)):
             if existing:
                 return {**existing, "already_present": True}
         version = save_upload(conn, cid, body, filename, media_type, digest, state, content, key)
-    if state == "clean":
+    if state.status == "clean":
         version["review"] = bidprep_review.review(
             bidprep_review.read_sections(filename, content), language="fr", use_ai=False,
-            validity=document_status({**body.model_dump(), "scan_status": state}, today()),
+            validity=document_status({**body.model_dump(), "scan_status": state.status}, today()),
         )
     return version
 
 
 def existing_vault_document(conn, cid, digest):
-    return conn.execute("""SELECT v.id,v.document_id,v.version,v.scan_status
+    return conn.execute("""SELECT v.id,v.document_id,v.version,v.scan_status,v.scan_reason
         FROM bidprep.company_documents d JOIN LATERAL (
-            SELECT id,document_id,version,scan_status,sha256 FROM bidprep.document_versions
+            SELECT id,document_id,version,scan_status,scan_reason,sha256 FROM bidprep.document_versions
             WHERE company_id=d.company_id AND document_id=d.id ORDER BY version DESC LIMIT 1
         ) v ON true WHERE d.company_id=%s AND d.deleted_at IS NULL AND v.sha256=%s
         ORDER BY (v.scan_status='clean') DESC,d.created_at,d.id LIMIT 1""", (cid, digest)).fetchone()
@@ -447,13 +459,13 @@ def save_upload(conn, cid, body, filename, media_type, digest, state, content, k
         try:
             version = one(conn, """INSERT INTO bidprep.document_versions
               (company_id,document_id,version,filename,media_type,size_bytes,sha256,encrypted_content,object_key,issuer,
-               issue_date,expiry_date,expiry_not_applicable,notes,scan_status)
+               issue_date,expiry_date,expiry_not_applicable,notes,scan_status,scan_reason)
            VALUES(%s,%s,(SELECT COALESCE(max(version),0)+1 FROM bidprep.document_versions WHERE company_id=%s AND document_id=%s),
-               %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-           RETURNING id,document_id,version,scan_status""",
+               %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           RETURNING id,document_id,version,scan_status,scan_reason""",
                       (cid, doc["id"], cid, doc["id"], filename, media_type, len(content), digest,
                        None if object_key else ciphertext, object_key, body.issuer,
-                       body.issue_date, body.expiry_date, body.expiry_not_applicable, body.notes, state))
+                       body.issue_date, body.expiry_date, body.expiry_not_applicable, body.notes, state.status, state.reason))
             audit(conn, cid, "upload_document", version["id"])
         except Exception:
             if object_key:
@@ -481,8 +493,8 @@ def edit_document_metadata(document_id: UUID, body: DocumentMetadata, company=De
         values = {**current, **changes}
         issue, expiry, no_expiry = (values[key] for key in ("issue_date", "expiry_date", "expiry_not_applicable"))
         date_changes = any(values[key] != current[key] for key in ("issue_date", "expiry_date", "expiry_not_applicable"))
-        if date_changes and ((issue and issue > today()) or (expiry and (no_expiry or (issue and expiry < issue)))):
-            raise HTTPException(422, "Dates de la pièce incompatibles.")
+        if date_changes:
+            validate_document_dates(issue, expiry, no_expiry)
         if any(values[key] != current[key] for key in changes):
             conn.execute("UPDATE bidprep.company_documents SET title=%s WHERE company_id=%s AND id=%s",
                          (values["title"], cid, document_id))
@@ -510,7 +522,7 @@ def versions(document_id: UUID, company=Depends(access)):
     cid = company["id"]
     with tenant(cid) as conn:
         one(conn, "SELECT id FROM bidprep.company_documents WHERE company_id=%s AND id=%s AND deleted_at IS NULL", (cid, document_id))
-        rows = conn.execute("""SELECT id,version,filename,issue_date,expiry_date,expiry_not_applicable,scan_status,issuer,created_at
+        rows = conn.execute("""SELECT id,version,filename,issue_date,expiry_date,expiry_not_applicable,scan_status,scan_reason,issuer,created_at
                               FROM bidprep.document_versions WHERE company_id=%s AND document_id=%s ORDER BY version DESC""",
                             (cid, document_id)).fetchall()
         audit(conn, cid, "view_document", document_id)
@@ -524,9 +536,14 @@ def clean_version(conn, cid, version_id):
 
 
 def clean_binary(conn, cid, version_id, key):
+    row = clean_version(conn, cid, version_id)
+    return {**{field: row[field] for field in ("filename", "media_type")},
+            "content": vault_bytes(conn, cid, row, key)}
+
+
+def vault_bytes(conn, cid, row, key):
     from hashlib import sha256
 
-    row = clean_version(conn, cid, version_id)
     try:
         blob = bidprep_storage.read(cid, row["object_key"]) if row["object_key"] else row["encrypted_content"]
     except (OSError, ValueError, KeyError) as error:
@@ -534,7 +551,31 @@ def clean_binary(conn, cid, version_id, key):
     content = conn.execute("SELECT pgp_sym_decrypt_bytea(%s,%s) AS content", (blob, key)).fetchone()["content"]
     if sha256(content).hexdigest() != row["sha256"]:
         raise HTTPException(503,"Contrôle d’intégrité du coffre en échec.")
-    return {"filename":row["filename"],"media_type":row["media_type"],"content":content}
+    return bytes(content)
+
+
+@router.post("/vault/versions/{version_id}/rescan")
+def rescan_vault_document(version_id: UUID, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        locked = conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 36)) AS locked",
+                              (f"{cid}:{version_id}",)).fetchone()["locked"]
+        if not locked:
+            raise HTTPException(409, "Un contrôle de sécurité est déjà en cours pour cette pièce.")
+        row = one(conn, """SELECT v.sha256,v.encrypted_content,v.object_key,v.scan_status,v.scan_reason
+            FROM bidprep.document_versions v JOIN bidprep.company_documents d
+              ON d.company_id=v.company_id AND d.id=v.document_id
+            WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL""", (cid, version_id))
+        if row["scan_status"] == "clean":
+            return {"scan_status": "clean", "scan_reason": None}
+        result = scan(vault_bytes(conn, cid, row, encrypt_key()))
+        lock_company(conn, cid)
+        saved = one(conn, """UPDATE bidprep.document_versions v SET scan_status=%s,scan_reason=%s
+            FROM bidprep.company_documents d WHERE v.company_id=%s AND v.id=%s
+              AND d.company_id=v.company_id AND d.id=v.document_id AND d.deleted_at IS NULL
+            RETURNING v.scan_status,v.scan_reason""", (result.status, result.reason, cid, version_id))
+        audit(conn, cid, "rescan_document", version_id)
+        return saved
 
 
 @router.post("/vault/versions/{version_id}/review")
@@ -547,7 +588,7 @@ def review_vault_document(version_id: UUID, body: ReviewRequest, company=Depends
         audit(conn, cid, "review_vault_content", version_id)
     sections = bidprep_review.read_sections(version["filename"], bytes(version["content"]))
     return bidprep_review.review(sections, language=body.language, use_ai=body.use_ai,
-                                 validity=document_status(metadata, today()))
+                                 validity=document_status(metadata, today()), document_review=True)
 
 
 @router.post("/vault/versions/{version_id}/download-link")
@@ -616,7 +657,11 @@ def sync_requirements(conn, company, room):
     for item in current:
         conn.execute("""INSERT INTO bidprep.preparation_items(company_id,room_id,source_key,title,requirement,source,stage)
             VALUES(%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT(company_id,room_id,source_key) DO UPDATE SET source=excluded.source,
+            ON CONFLICT(company_id,room_id,source_key) DO UPDATE SET source=excluded.source || CASE
+                WHEN bidprep.preparation_items.source->>'condition'=excluded.source->>'condition'
+                 AND bidprep.preparation_items.source ? 'applicable'
+                THEN jsonb_build_object('applicable',bidprep.preparation_items.source->'applicable')
+                ELSE '{}'::jsonb END,
             stage=excluded.stage,confirmation=NULL""",
             (cid, room_id, item["key"], item["title"], item["requirement"], Jsonb(item["source"]), item["stage"]))
     conn.execute("""UPDATE bidprep.proposal_sections SET approved_at=NULL,revision=revision+1
@@ -627,12 +672,49 @@ def sync_requirements(conn, company, room):
 
 def room_data(conn, cid, room_id):
     room = room_row(conn, cid, room_id)
-    items = conn.execute("""SELECT i.*,v.filename,v.issue_date,v.expiry_date,v.expiry_not_applicable,
+    def read_items():
+        return conn.execute("""SELECT i.*,v.filename,v.issue_date,v.expiry_date,v.expiry_not_applicable,
         CASE WHEN d.deleted_at IS NULL THEN v.scan_status END AS scan_status,d.document_type
         FROM bidprep.preparation_items i LEFT JOIN bidprep.document_versions v ON v.company_id=i.company_id
         AND v.id=i.document_version_id LEFT JOIN bidprep.company_documents d ON d.company_id=v.company_id AND d.id=v.document_id
         WHERE i.company_id=%s AND i.room_id=%s AND COALESCE(i.source->>'retired','false')='false' ORDER BY i.created_at,i.title""",
-                         (cid, room_id)).fetchall()
+                            (cid, room_id)).fetchall()
+
+    items = read_items()
+    headings, documents = administrative_checklist(items)
+    if headings:
+        lock_company(conn, cid)
+        items = read_items()
+        headings, documents = administrative_checklist(items)
+        for heading in headings:
+            conn.execute("""UPDATE bidprep.preparation_items SET source=source || '{"guidance":true}'::jsonb
+                WHERE company_id=%s AND room_id=%s AND id=%s""", (cid, room_id, heading["id"]))
+        heading_ids = {heading["id"] for heading in headings}
+        for item in documents:
+            source = item["source"]
+            existing = next((row for row in items if row["id"] not in heading_ids
+                             and row["stage"] == item["stage"] and (row["title"] == item["title"] or
+                             (source["admin_document"] in {"signer", "guarantee"} and row["source"].get("check") == source["check"]))), None)
+            if existing:
+                if not existing["source"].get("admin_document") and not existing["source"].get("exempt"):
+                    conn.execute("""UPDATE bidprep.preparation_items SET source=source || %s,requirement=%s
+                        WHERE company_id=%s AND room_id=%s AND id=%s""",
+                        (Jsonb(source), item["requirement"], cid, room_id, existing["id"]))
+            else:
+                conn.execute("""INSERT INTO bidprep.preparation_items(company_id,room_id,source_key,title,requirement,source,stage)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(company_id,room_id,source_key) DO UPDATE
+                    SET source=(bidprep.preparation_items.source - 'retired') || excluded.source,
+                        requirement=excluded.requirement""",
+                    (cid,room_id,item["key"],item["title"],item["requirement"],Jsonb(source),item["stage"]))
+        if headings:
+            conn.execute("""UPDATE bidprep.preparation_rooms SET scope_reviewed=false,readiness='draft'
+                WHERE company_id=%s AND id=%s""", (cid,room_id))
+            room = room_row(conn,cid,room_id)
+            items = read_items()
+    if any(item["source"].get("condition") in {"registered", "represented"} for item in items):
+        identity = one(conn, "SELECT name,to_jsonb(c)->>'rc' AS rc FROM public.companies c WHERE id=%s", (cid,))
+        for item in items:
+            item["source"] = effective_applicability(item["source"], identity)
     price = conn.execute("SELECT assumptions FROM bidprep.pricing_sheets WHERE company_id=%s AND room_id=%s", (cid, room_id)).fetchone()
     lines = conn.execute("""SELECT p.*,v.issue_date AS technical_issue,v.expiry_date AS technical_expiry,
                 v.expiry_not_applicable AS technical_no_expiry,v.scan_status AS technical_scan
@@ -998,6 +1080,63 @@ def review_opening(room_id: UUID, body: OpeningReview, company=Depends(access)):
         return room_data(conn,cid,room_id)
 
 
+@router.post("/rooms/{room_id}/items/{item_id}/document-review")
+def review_item_document(room_id: UUID, item_id: UUID, body: ItemDocumentReview, company=Depends(access)):
+    """Advisory checks only. The company decides whether to mark the evidence reviewed."""
+    from tender_analysis import _money, evidence_type_matches
+    from inspecteur.tender_lots import repair_stored_guarantee
+
+    cid = company["id"]
+    with tenant(cid) as conn:
+        room = room_row(conn, cid, room_id)
+        item = one(conn, """SELECT requirement,source,stage FROM bidprep.preparation_items
+            WHERE company_id=%s AND room_id=%s AND id=%s""", (cid, room_id, item_id))
+        source = effective_applicability(item["source"], company)
+        if source.get("exempt") or source.get("retired") or source.get("guidance") or (source.get("condition") and source.get("applicable") is not True):
+            raise HTTPException(409, "Cette exigence ne fait plus partie du dossier actif.")
+        metadata = one(conn, """SELECT d.document_type,v.issue_date,v.expiry_date,v.expiry_not_applicable
+            FROM bidprep.document_versions v JOIN bidprep.company_documents d
+            ON d.company_id=v.company_id AND d.id=v.document_id
+            WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL AND v.scan_status='clean'""",
+                       (cid, body.version_id))
+        required = source.get("document_type") or source.get("check")
+        if not evidence_type_matches(required, metadata["document_type"]):
+            raise HTTPException(422, "Le type de la pièce ne correspond pas à l’exigence.")
+        tender = one(conn, """SELECT date_remise,lot_details,to_jsonb(t)->>'reference_officielle' AS official_ref
+            FROM public.tenders t WHERE reference=%s""", (room["reference"],))
+        expected = None
+        if required == "guarantee":
+            lot = room["lot"]
+            lots = tender["lot_details"] or []
+            facts = None
+            if conn.execute("SELECT to_regclass('tender_analysis.sources') IS NOT NULL AS enabled").fetchone()["enabled"]:
+                from tender_analysis_api import _source
+                _, facts = _source(conn, company, room["reference"])
+                lots = facts["lots"]
+            selected = next((entry for entry in lots if entry.get("number") == lot), None)
+            if selected is None and not lot and len(lots) == 1:
+                selected = lots[0]
+            official = repair_stored_guarantee(selected) if selected else {}
+            locator = ((official.get("sources") or {}).get("guarantee_mad") or [{}])[0]
+            citation = {"filename": locator.get("document"), "pages": locator.get("page"), "article": locator.get("article")}
+            amount = None if "guarantee_mad" in (official.get("conflicts") or []) else _money(official.get("guarantee_mad"))
+            if not lot and not lots and facts:
+                amount = _money(facts["single_finance"].get("guarantee_mad"))
+                citation = next((entry["source"] for entry in facts["requirements"] if entry.get("field") == "guarantee_mad"), {})
+            if not citation.get("filename") or citation.get("pages") is None:
+                amount = None
+            expected = {"reference": tender["official_ref"] or room["reference"], "lot": lot,
+                        "amount": str(amount) if amount is not None else None, "source": citation}
+        version = clean_binary(conn, cid, body.version_id, encrypt_key())
+        audit(conn, cid, "review_item_document", item_id)
+    expires_on = tender["date_remise"] if item["stage"] == "submission" else None
+    return {**bidprep_review.compare_proof(
+        bidprep_review.read_sections(version["filename"], bytes(version["content"]), ocr=True),
+        language=body.language, requirement=item["requirement"], expected=expected, metadata=metadata,
+        as_of=expires_on.isoformat() if expires_on else None, requirement_kind=source.get("admin_document")),
+        "amount_source": expected["source"] if expected else None}
+
+
 @router.patch("/rooms/{room_id}/items/{item_id}")
 def update_item(room_id: UUID, item_id: UUID, body: ItemEdit, company=Depends(access)):
     cid = company["id"]
@@ -1005,20 +1144,40 @@ def update_item(room_id: UUID, item_id: UUID, body: ItemEdit, company=Depends(ac
         lock_company(conn, cid)
         existing = one(conn, """SELECT source FROM bidprep.preparation_items WHERE company_id=%s AND room_id=%s AND id=%s""",
                        (cid, room_id, item_id))
-        stage = existing["source"].get("initial_stage")
+        source = effective_applicability(existing["source"], company)
+        stage = source.get("initial_stage")
         if stage in {"submission", "after_selection"} and body.stage != stage:
             raise HTTPException(422, "L’étape établie par le dossier est conservée.")
-        if existing["source"].get("retired") or existing["source"].get("exempt"):
+        if source.get("retired") or source.get("exempt"):
             raise HTTPException(409, "Cette exigence ne fait pas partie des pièces à renseigner.")
+        if source.get("guidance") or (source.get("condition") and source.get("applicable") is not True):
+            raise HTTPException(422, "Confirmez l’applicabilité de cette pièce avant de la joindre.")
         if body.document_version_id:
             document = one(conn, """SELECT d.document_type,v.scan_status FROM bidprep.document_versions v JOIN bidprep.company_documents d
                ON d.company_id=v.company_id AND d.id=v.document_id WHERE v.company_id=%s AND v.id=%s AND d.deleted_at IS NULL""",
                 (cid, body.document_version_id))
             from tender_analysis import evidence_type_matches
             if document["scan_status"] != "clean" or not evidence_type_matches(
-                existing["source"].get("document_type") or existing["source"].get("check"), document["document_type"]
+                source.get("document_type") or source.get("check"), document["document_type"]
             ):
                 raise HTTPException(422, "Ce fichier ne correspond pas à l’exigence ou son contrôle est en attente.")
+            other_links = conn.execute("""SELECT source FROM bidprep.preparation_items
+                WHERE company_id=%s AND room_id=%s AND id<>%s AND document_version_id=%s
+                  AND source ? 'admin_document' AND source->>'retired' IS DISTINCT FROM 'true'""",
+                (cid,room_id,item_id,body.document_version_id)).fetchall() if source.get("admin_document") else ()
+            if any(effective_applicability(row["source"], company).get("applicable") is not False for row in other_links):
+                raise HTTPException(422,"Cette version est déjà associée à une autre pièce administrative de ce dossier.")
+            kind = source.get("admin_document")
+            if kind in {"signer", "delegation"}:
+                version = clean_binary(conn, cid, body.document_version_id, encrypt_key())
+                sections = bidprep_review.read_sections(version["filename"], version["content"])
+                if bidprep_review.signatory_mismatch(sections, kind):
+                    message = (
+                        "Cette pièce est un acte de délégation. Joignez ici le document qui établit les pouvoirs du signataire."
+                        if kind == "signer" else
+                        "Ce procès-verbal établit le mandat du dirigeant. Joignez ici l’acte qui délègue la signature."
+                    )
+                    raise HTTPException(422, message)
         item = one(conn, """UPDATE bidprep.preparation_items SET assignee=%s,due_date=%s,comments=%s,
                   document_version_id=%s,stage=%s,confirmation=%s
                   WHERE company_id=%s AND room_id=%s AND id=%s RETURNING *""",
@@ -1026,6 +1185,34 @@ def update_item(room_id: UUID, item_id: UUID, body: ItemEdit, company=Depends(ac
         touch(conn, cid, room_id)
         audit(conn, cid, "update_item", item_id)
         return item
+
+
+class ItemApplicability(Body):
+    applicable: bool
+
+
+@router.put("/rooms/{room_id}/items/{item_id}/applicability")
+def set_item_applicability(room_id: UUID, item_id: UUID, body: ItemApplicability, company=Depends(access)):
+    cid = company["id"]
+    with tenant(cid) as conn:
+        lock_company(conn,cid)
+        item = one(conn,"""SELECT source FROM bidprep.preparation_items WHERE company_id=%s AND room_id=%s AND id=%s""",
+                   (cid,room_id,item_id))
+        source = effective_applicability(item["source"], company)
+        if source.get("applicability_origin") == "profile":
+            raise HTTPException(422,"Cette pièce est déterminée à partir du profil de l’entreprise.")
+        if not source.get("condition") or source.get("retired") or source.get("guidance"):
+            raise HTTPException(422,"L’applicabilité de cette exigence est fixée par le DCE.")
+        condition = source["condition"]
+        shared = condition in {"registered", "represented", "delegated", "group"}
+        conn.execute("""UPDATE bidprep.preparation_items SET source=source || %s, confirmation=NULL
+            WHERE company_id=%s AND room_id=%s AND (id=%s OR (%s AND source->>'condition'=%s))
+              AND source->>'retired' IS DISTINCT FROM 'true' AND source->>'guidance' IS DISTINCT FROM 'true'
+              AND source->>'exempt' IS DISTINCT FROM 'true' AND source->'applicable' IS DISTINCT FROM %s""",
+            (Jsonb({"applicable": body.applicable}),cid,room_id,item_id,shared,condition,Jsonb(body.applicable)))
+        touch(conn,cid,room_id)
+        audit(conn,cid,"set_item_applicability",item_id)
+        return {"applicable":body.applicable}
 
 
 @router.put("/rooms/{room_id}/pricing/lines")
@@ -1790,6 +1977,7 @@ def export_pack(room_id: UUID, key: KEY, company=Depends(access)):
         reserve_export(conn,cid,"export_pack",room_id,key)
         phase3 = bool(data["room"].get("analysis_revision"))
         grouped = [item for item in data["items"] if item["stage"]=="submission" and item["document_version_id"]
+                   and not item["source"].get("guidance") and item["source"].get("applicable") is not False
                    and not item["source"].get("exempt") and item["confirmation"]=="reviewed"
                    and item["document_status"] in {"valid","expiring"}]
         organized = bool(grouped) and all(item["source"].get("envelope") in {"administratif","technique","financier"} for item in grouped)

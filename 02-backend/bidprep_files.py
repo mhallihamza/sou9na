@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 from xml.etree import ElementTree
 
@@ -21,6 +22,11 @@ _TYPES = {
     ".pdf": "application/pdf", ".docx": DOCX, ".xlsx": XLSX,
     ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",
 }
+
+
+class ScanResult(NamedTuple):
+    status: str
+    reason: str | None = None
 
 
 def safe_filename(raw):
@@ -54,7 +60,10 @@ def intake(filename, content):
         valid = suffix in magic and content.startswith(magic[suffix])
     if not valid:
         raise HTTPException(422, "Format ou contenu de fichier invalide.")
-    return name, _TYPES[suffix], sha256(content).hexdigest(), scan(content)
+    result = scan(content)
+    if result.reason == "threat_detected":
+        raise HTTPException(422, "Fichier refusé par le contrôle de sécurité.")
+    return name, _TYPES[suffix], sha256(content).hexdigest(), result
 
 
 def scan(content):
@@ -65,22 +74,26 @@ def scan(content):
     elif sys.platform == "win32" and defender and Path(defender).is_absolute() and Path(defender).name.lower() == "mpcmdrun.exe":
         command = [defender, "-Scan", "-ScanType", "3", "-DisableRemediation", "-File"]
     else:
-        return "quarantined"
+        return ScanResult("quarantined", "scanner_unavailable")
     try:
         with TemporaryDirectory(prefix="sou9na-vault-") as folder:
             path = Path(folder, "attachment")
             path.write_bytes(content)
             result = subprocess.run([*command, str(path)], timeout=20,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return "quarantined"
+    except subprocess.TimeoutExpired:
+        return ScanResult("quarantined", "scanner_timeout")
+    except OSError:
+        return ScanResult("quarantined", "scanner_unavailable")
     if not scanner:
         # Defender can use the same nonzero code for detections and scanner failures.
         clean = b"Scanning " + os.fsencode(path) + b" found no threats."
-        return "clean" if result.returncode == 0 and clean in result.stdout.splitlines() else "quarantined"
+        if result.returncode == 0 and clean in result.stdout.splitlines():
+            return ScanResult("clean")
+        return ScanResult("quarantined", "scan_unconfirmed")
     if result.returncode == 1:
-        raise HTTPException(422, "Fichier refusé par le contrôle de sécurité.")
-    return "clean" if result.returncode == 0 else "quarantined"
+        return ScanResult("quarantined", "threat_detected")
+    return ScanResult("clean") if result.returncode == 0 else ScanResult("quarantined", "scan_unconfirmed")
 
 
 def zip_entries(entries):

@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from inspecteur import offers_status
+from inspecteur import offers_status, offers_walk
 from inspecteur.portal_notice import bid_deadline, historical_notice
 
 
@@ -40,3 +40,16 @@ def test_open_notice_preserves_date_and_time():
         <span>Lun 30 novembre 2026 à 16:30</span>
         <div>Type d'annonce :</div><span>Avis de publicité</span>
     """) == (date(2026, 11, 30), "16:30")
+
+
+@pytest.mark.parametrize(("estimate", "expected"), [("1 142 640,00", 1142640), ("", None)])
+def test_listing_keeps_estimate_separate_from_bid_bond(estimate, expected):
+    page = f"""
+        <span id="ctl0_CONTENU_PAGE_resultSearch_tableauResultSearch_ctl0_referencem">100DR6/2026</span>
+        <div>Estimation TTC (en DH) :</div><span>{estimate}</span>
+        <div>Caution provisoire (en DH) :</div><span>11 500,00</span>
+        <div>Date et heure limite de remise des plis :</div><span>Mar 05 Jan 2027 09:30</span>
+    """
+    [item] = offers_walk._parse_rows(page)
+    assert offers_walk.parse_amount(item["amount"]) == expected
+    assert offers_walk.parse_amount(f"{estimate} Caution provisoire : 11 500,00") == expected

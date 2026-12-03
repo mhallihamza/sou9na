@@ -9,6 +9,7 @@ python-dotenv>=1.0
 requests>=2.31
 pypdf>=4.0    # lecture des PDF de la base de connaissances (ingestion Astra)
 reportlab>=4,<5
+PyMuPDF>=1.24.3,<2
 playwright>=1.49   # collecte CPS via navigateur réel (scrape_cps_playwright.py)
 fastapi>=0.115
 uvicorn[standard]>=0.30

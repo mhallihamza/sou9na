@@ -58,6 +58,9 @@ export default function CompanySidebar({ lang, tab, catalog, selectTab, savedCou
           return <Link key={id} href={`/dashboard?section=${id}`} aria-current={current}>{content}</Link>;
         })}
         {toolLinks}
+        <Link href="/dashboard?section=settings" aria-current={tab === "settings" ? "page" : undefined}>
+          <DashboardIcon name="settings"/><span>{ar ? "الإعدادات" : "Paramètres"}</span>
+        </Link>
       </nav>
     </aside>
   );
