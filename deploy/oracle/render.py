@@ -43,6 +43,8 @@ def main():
             env["FASTMCP_HOST"] = "127.0.0.1"
         if "A2A_TOKEN" in env:
             env["A2A_TOKEN"] = "${A2A_TOKEN:?Set A2A_TOKEN in compose.env}"
+            for agent in ("INSPECTEUR", "COMPAGNON", "JUGE", "CONCIERGE"):
+                env[f"{agent}_TOKEN"] = env["A2A_TOKEN"]
             for key in ("MCP_AUTH_TOKEN", "CANAUX_MCP_API_KEY"):
                 env[key] = "${MCP_API_KEY:?Set MCP_API_KEY in compose.env}"
         if env:

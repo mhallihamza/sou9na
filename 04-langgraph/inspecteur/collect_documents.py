@@ -1,4 +1,4 @@
-﻿"""Collecte exhaustive des documents publics des appels d'offres.
+"""Collecte exhaustive des documents publics des appels d'offres.
 
 RÈGLE PRODUIT : aucun utilisateur ne choisit un nombre de documents.
 `_BATCH_SIZE` est un découpage mémoire interne ; la file est drainée jusqu'à
@@ -158,7 +158,7 @@ def collect_tender(session, tender: dict, uploader) -> dict:
     for url, label in list(links.items())[:MAX_LINKS]:
         try:
             response_url, data = _fetch_with_retries(session, url, MAX_DOWNLOAD_BYTES)
-            if data.startswith(b"PK"):
+            if uploader is not None and data.startswith(b"PK"):
                 from enrich_tender_documents import _store_original
 
                 archive_name = Path(PurePosixPath(urlsplit(response_url).path).name or "document").with_suffix(".zip")
@@ -279,9 +279,7 @@ def run_documents(date_cible: str, company: str, *, batch_size: int = _BATCH_SIZ
                   time_budget: float | None = None) -> dict:
     """Draine TOUTE la file de documents. Aucune limite de nombre exposée."""
     uploader = make_uploader()
-    if not uploader:
-        return {"documents_ingerees": 0, "documents_annonces": 0,
-                "urls_uniques": 0, "passes": 0, "source_documents": "storage_indisponible"}
+
 
     total_docs = 0
     total_originals = 0

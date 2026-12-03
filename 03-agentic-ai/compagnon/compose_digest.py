@@ -159,19 +159,22 @@ def composer(date_cible: str, company: str | None = None) -> dict[str, Any]:
         jour_essai = _day_of_trial(ent.get("essai_debut")) if ent else 1
         bandeau = f"essai jour {jour_essai} sur 14"
 
+        dashboard_url = os.getenv("SOU9NA_DASHBOARD_URL") or (
+            os.getenv("APP_URL", "http://localhost:3000").rstrip("/") + "/dashboard"
+        )
         contenu_fr = {
             "titre": f"Vos opportunités du {date_cible}",
             "top_matchs": top,
             "verdicts": counts,
             "bandeau": bandeau,
-            "lien_dashboard": os.getenv("SOU9NA_DASHBOARD_URL", "http://localhost:3000/dashboard"),
+            "lien_dashboard": dashboard_url,
         }
         contenu_ar = {
             "titre": f"فرصكم ديال {date_cible}",
             "top_matchs": top_ar,
             "verdicts": counts,
             "bandeau": f"اليوم {jour_essai} من 14",
-            "lien_dashboard": os.getenv("SOU9NA_DASHBOARD_URL", "http://localhost:3000/dashboard"),
+            "lien_dashboard": dashboard_url,
         }
 
         with _conn() as conn, conn.cursor() as cur:
