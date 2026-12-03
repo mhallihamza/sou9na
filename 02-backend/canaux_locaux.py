@@ -1,4 +1,4 @@
-"""Envoi WhatsApp/email pour le concierge Sou9na (contrôle de sécurité inclus).
+"""Envoi WhatsApp/email pour le concierge CapMarchés (contrôle de sécurité inclus).
 
 FastAPI reste le point d'entrée ; ce module n'est qu'un adaptateur de canal.
 Aucun LLM, aucune donnée d'une autre entreprise, aucun handoff hors plateforme.
@@ -64,7 +64,7 @@ def send_email(destinataire: str, sujet: str, corps_html: str) -> tuple[bool, st
     if not adresse or not mot_de_passe:
         return False, "email_not_configured"
     expediteur = os.getenv("SMTP_FROM") or adresse
-    nom = os.getenv("GMAIL_SENDER_NAME", "Sou9na")
+    nom = os.getenv("GMAIL_SENDER_NAME", "CapMarchés")
 
     message = MIMEMultipart("alternative")
     message["Subject"] = sujet
@@ -85,7 +85,7 @@ def digest_html(prenom: str, lignes: list[str]) -> str:
     return (
         "<div style='font-family:Arial,sans-serif;max-width:640px'>"
         f"<h2>Bonjour {html.escape(prenom)},</h2>"
-        "<p>Voici votre sélection quotidienne Sou9na. Chaque opportunité comporte "
+        "<p>Voici votre sélection quotidienne CapMarchés. Chaque opportunité comporte "
         "un Match, un verdict et les points à vérifier avant toute décision.</p>"
         f"<ul>{elements or '<li>Aucune opportunité retenue aujourd’hui.</li>'}</ul>"
         "<p>Ces informations sont indicatives : seules les pièces officielles "

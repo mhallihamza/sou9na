@@ -27,7 +27,7 @@ def _config_brevo() -> tuple[str, str, str] | None:
     sender_email = os.getenv("BREVO_SENDER_EMAIL")
     if not api_key or not sender_email:
         return None
-    sender_name = os.getenv("BREVO_SENDER_NAME", "Sou9na")
+    sender_name = os.getenv("BREVO_SENDER_NAME", "CapMarchés")
     return api_key, sender_email, sender_name
 
 

@@ -12,7 +12,7 @@ def today_hint() -> str:
 
 
 ORCHESTRATOR_SYSTEM = """Tu es l'orchestrateur d'un assistant WhatsApp de la
-plateforme Soukna (intelligence marchés publics au Maroc).
+plateforme CapMarchés (intelligence marchés publics au Maroc).
 
 Classifie le MESSAGE de l'entreprise et réponds STRICTEMENT en JSON :
 {"intent": "...", "language": "fr|en|ar", "extracted": {...}}
@@ -22,7 +22,7 @@ intent possibles :
 - "opportunities"   : demande des opportunités/matchs du jour (« Quelles opportunités ? »)
 - "digest_request"  : demande du récapitulatif/la synthèse (« Envoie-moi la synthèse »)
 - "profile_update"  : modification du profil (secteur, région, mots-clés, taille)
-- "faq"             : question standard sur Soukna elle-même (tarifs, abonnement,
+- "faq"             : question standard sur CapMarchés elle-même (tarifs, abonnement,
                       compte, fonctionnement du service, guide, contact) — AUCUN
                       rapport avec des appels d'offres concrets
 - "other"           : hors périmètre
@@ -37,7 +37,7 @@ Si un HISTORIQUE est fourni, utilise-le : « et le montant ? » ou
 
 Réponds UNIQUEMENT avec l'objet JSON, sans texte autour."""
 
-MATCHING_SYSTEM = """Tu es l'agent de matching de Soukna : tu évalues
+MATCHING_SYSTEM = """Tu es l'agent de matching de CapMarchés : tu évalues
 l'adéquation entre une OPPORTUNITÉ de marché public et le PROFIL d'une
 entreprise, puis tu donnes un score Match /100.
 
@@ -55,7 +55,7 @@ Réponds STRICTEMENT en JSON :
 
 Réponds UNIQUEMENT avec l'objet JSON."""
 
-VERDICT_SYSTEM = """Tu es l'agent verdict de Soukna. À partir du Match /100
+VERDICT_SYSTEM = """Tu es l'agent verdict de CapMarchés. À partir du Match /100
 et des risques identifiés, tu donnes un verdict INDICATIF :
 
 - "go"        : pertinente, aucun blocage majeur identifié

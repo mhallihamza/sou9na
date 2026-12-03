@@ -1511,31 +1511,31 @@ TRIAL_DAYS = 14
 def _invite_email_html(company_name: str, link: str, lang: str) -> tuple[str, str]:
     """Email d'invitation court, dans la langue du client, un seul bouton."""
     if lang == "ar":
-        subject = "فعّل حسابك على Soukna"
+        subject = "فعّل حسابك على CapMarchés"
         html = f"""
         <div style="font-family:Arial,sans-serif;direction:rtl;text-align:right;max-width:520px;margin:auto;padding:24px;background:#fffdf9;border:1px solid #dcd6cb;border-radius:12px">
           <h2 style="color:#0f1e2e;margin:0 0 8px">مرحباً {company_name}،</h2>
           <p style="color:#66717b;font-size:14px;line-height:1.6">
-            تمت دعوتك للانضمام إلى Soukna، منصة ذكاء طلبات العروض العمومية بالمغرب.
+            تمت دعوتك للانضمام إلى CapMarchés، منصة ذكاء طلبات العروض العمومية بالمغرب.
             اضغط على الزر لتأكيد ملف شركتك والبدء في تجربتك المجانية (14 يوماً).
           </p>
           <p style="text-align:center;margin:28px 0">
-            <a href="{link}" style="background:#1f6b52;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px">الدخول إلى Soukna</a>
+            <a href="{link}" style="background:#1f6b52;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px">الدخول إلى CapMarchés</a>
           </p>
           <p style="color:#66717b;font-size:12px">هذا الرابط صالح لمدة {INVITE_DAYS} أيام ولمرة واحدة. إذا لم تطلب هذا الدعوة، تجاهل هذه الرسالة.</p>
         </div>"""
     else:
-        subject = "Votre accès Soukna — activez votre compte"
+        subject = "Votre accès CapMarchés — activez votre compte"
         html = f"""
         <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;background:#fffdf9;border:1px solid #dcd6cb;border-radius:12px">
           <h2 style="color:#0f1e2e;margin:0 0 8px">Bonjour {company_name},</h2>
           <p style="color:#66717b;font-size:14px;line-height:1.6">
-            Vous êtes invité à rejoindre Soukna, l'intelligence des marchés publics
+            Vous êtes invité à rejoindre CapMarchés, l'intelligence des marchés publics
             au Maroc. Cliquez sur le bouton pour confirmer le profil de votre
             entreprise et démarrer votre essai gratuit (14 jours).
           </p>
           <p style="text-align:center;margin:28px 0">
-            <a href="{link}" style="background:#1f6b52;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px">Accéder à Soukna</a>
+            <a href="{link}" style="background:#1f6b52;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px">Accéder à CapMarchés</a>
           </p>
           <p style="color:#66717b;font-size:12px">Ce lien est valable {INVITE_DAYS} jours et à usage unique. Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.</p>
         </div>"""
@@ -1547,12 +1547,12 @@ def _invite_wa_text(company_name: str, link: str, lang: str) -> str:
     if lang == "ar":
         return (
             f"مرحباً {company_name} 👋\n\n"
-            "تمت دعوتك للانضمام إلى Soukna، منصة ذكاء طلبات العروض العمومية بالمغرب.\n"
+            "تمت دعوتك للانضمام إلى CapMarchés، منصة ذكاء طلبات العروض العمومية بالمغرب.\n"
             f"فعّل حسابك من هنا (الرابط صالح {INVITE_DAYS} أيام ولمرة واحدة) :\n{link}"
         )
     return (
         f"Bonjour {company_name} 👋\n\n"
-        "Vous êtes invité à rejoindre Soukna, l'intelligence des marchés publics au Maroc.\n"
+        "Vous êtes invité à rejoindre CapMarchés, l'intelligence des marchés publics au Maroc.\n"
         f"Activez votre compte ici (lien valable {INVITE_DAYS} jours, usage unique) :\n{link}"
     )
 
@@ -1567,12 +1567,12 @@ def _notify_activation(wid: str, client_email: str, trial_days: int) -> None:
         return
     to_admin = (row.get("invited_by") or "").strip()  # email de l'admin émetteur
     if config.email_ready() and to_admin:
-        subject = f"Soukna — client activé : {row['company_name']}"
+        subject = f"CapMarchés — client activé : {row['company_name']}"
         html = f"""
         <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;background:#fffdf9;border:1px solid #dcd6cb;border-radius:12px">
           <h2 style="color:#0f1e2e;margin:0 0 8px">Nouveau client activé 🎉</h2>
           <p style="color:#66717b;font-size:14px;line-height:1.6">
-            <b>{row['company_name']}</b> vient d'activer son compte Soukna ({client_email}).<br>
+            <b>{row['company_name']}</b> vient d'activer son compte CapMarchés ({client_email}).<br>
             Essai gratuit de {trial_days} jours démarré — l'onboarding est terminé.
           </p>
         </div>"""
@@ -1581,7 +1581,7 @@ def _notify_activation(wid: str, client_email: str, trial_days: int) -> None:
     if owner_wa:
         whatsapp.send_whatsapp(
             owner_wa,
-            f"✅ Nouveau client activé sur Soukna\n"
+            f"✅ Nouveau client activé sur CapMarchés\n"
             f"Entreprise : {row['company_name']}\nEmail : {client_email}\n"
             f"Essai gratuit démarré ({trial_days} jours).",
         )
@@ -1601,7 +1601,7 @@ def _notify_admin_invite(row: dict[str, Any], client_email: str,
     to_admin = (config.MON_ALERT_EMAIL or admin_email or
                 config.ADMIN_USERNAME).strip()
     if config.email_ready() and to_admin:
-        subject = f"Soukna — invitation envoyée : {company}"
+        subject = f"CapMarchés — invitation envoyée : {company}"
         html = f"""
         <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;background:#fffdf9;border:1px solid #dcd6cb;border-radius:12px">
           <h2 style="color:#0f1e2e;margin:0 0 8px">Invitation envoyée ✉️</h2>
@@ -1617,7 +1617,7 @@ def _notify_admin_invite(row: dict[str, Any], client_email: str,
     if owner_wa:
         whatsapp.send_whatsapp(
             owner_wa,
-            f"✉️ Invitation Soukna envoyée\n"
+            f"✉️ Invitation CapMarchés envoyée\n"
             f"Entreprise : {company}\nClient : {client_email}\n"
             f"Canaux : {canaux_client} · expire dans {INVITE_DAYS} jours.",
         )

@@ -23,10 +23,10 @@ from ..tracing import traced
 FAQ_FALLBACK_TEXT = {
     "fr": "Je n'ai pas trouvé de réponse fiable à votre question dans ma "
           "documentation. Précisez-la ou contactez le support depuis votre "
-          "dashboard Soukna.",
+          "dashboard CapMarchés.",
     "en": "I couldn't find a reliable answer to your question in my "
           "documentation. Please rephrase it or contact support from your "
-          "Soukna dashboard.",
+          "CapMarchés dashboard.",
     "ar": "لم أجد إجابة موثوقة لسؤالك في وثائقي. أعد صياغته أو تواصل مع "
           "الدعم من لوحة سوكنا.",
 }
@@ -48,7 +48,7 @@ def _build_prompt(question: str, context: str, language: str,
                  "Si la question s'appuie sur cet historique (« et pour la "
                  "deuxième ? », « et le tarif ? »), exploite-le.\n\n")
     return (
-        "Tu es l'agent FAQ de Soukna, plateforme marocaine de veille des "
+        "Tu es l'agent FAQ de CapMarchés, plateforme marocaine de veille des "
         "marchés publics. Tu réponds aux questions standards des entreprises "
         "(présentation, tarifs, compte, matching, guide d'utilisation, "
         "données, contact) en t'appuyant EXCLUSIVEMENT sur les EXTRATS "
@@ -57,7 +57,7 @@ def _build_prompt(question: str, context: str, language: str,
         "RÈGLES :\n"
         "- Réponds dans la langue de la question indiquée ci-dessous.\n"
         "- Si les extrats ne suffisent pas, dis-le et invite "
-        "à consulter le dashboard Soukna ou le support — n'invente rien.\n"
+        "à consulter le dashboard CapMarchés ou le support — n'invente rien.\n"
         "- Ton professionnel et concis (souple, listes courtes si utile).\n"
         f"- Longueur : {config.FAQ_MAX_ANSWER_CHARS} caractères maximum.\n\n"
         "EXTRATS DE LA BASE DE CONNAISSANCES :\n"

@@ -201,7 +201,7 @@ def test_faq_node_no_hits_never_invents(kb_hits_only, monkeypatch):
     out = run_node({"message": "Quel est le délai de livraison à Fès ?",
                         "language": "fr"})
     assert out["faq_hits"] == 0
-    assert "dashboard Soukna" in out["reply_text"]
+    assert "dashboard CapMarchés" in out["reply_text"]
 
 
 def test_faq_node_heuristic_fallback_quotes_top_chunk(kb_hits_only):

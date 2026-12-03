@@ -27,7 +27,7 @@ def _config_gmail() -> tuple[str, str, str] | None:
     app_password = os.getenv("GMAIL_APP_PASSWORD")
     if not adresse or not app_password:
         return None
-    sender_name = os.getenv("GMAIL_SENDER_NAME", "Sou9na")
+    sender_name = os.getenv("GMAIL_SENDER_NAME", "CapMarchés")
     return adresse, app_password, sender_name
 
 

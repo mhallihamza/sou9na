@@ -21,7 +21,7 @@ ITEMS = [
 
 def test_digest_contains_header_and_items():
     text = build_digest_text(COMPANY, ITEMS)
-    assert "SOUKNA" in text
+    assert "CapMarchés" in text
     assert "TechMaroc" in text
     assert "Maintenance informatique" in text
     assert "Match 82/100" in text

@@ -347,8 +347,14 @@ def init_db() -> None:
 
 def get_company_by_phone(phone: str) -> dict[str, Any] | None:
     digits = "".join(ch for ch in (phone or "") if ch.isdigit())
-    rows = query("SELECT * FROM companies WHERE phone = %s OR phone = %s", (phone, digits))
-    return rows[0] if rows else None
+    if not digits:
+        return None
+    rows = query(
+        "SELECT * FROM companies "
+        "WHERE regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') = %s LIMIT 2",
+        (digits,),
+    )
+    return rows[0] if len(rows) == 1 else None
 
 
 def get_company(company_id: str) -> dict[str, Any] | None:

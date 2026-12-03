@@ -7,12 +7,13 @@ from __future__ import annotations
 from typing import Any
 
 from .. import db
+from ..config import APP_URL
 from ..state import AgentState
 from ..tools.whatsapp import send_whatsapp
 from ..tracing import traced
 
 GREETING_TEXT = (
-    "Bonjour 👋 Bienvenue sur Soukna, votre veille des marchés publics.\n\n"
+    "Bonjour 👋 Bienvenue sur CapMarchés, votre veille des marchés publics.\n\n"
     "Je peux vous aider à tout moment :\n"
     "• « opportunités » — les appels d'offres matchés avec votre profil\n"
     "• « synthèse » — votre récapitulatif du jour\n"
@@ -21,17 +22,17 @@ GREETING_TEXT = (
 )
 
 FALLBACK_TEXT = (
-    "Je suis l'assistant Soukna 🤖 Voici ce que je sais faire :\n"
+    "Je suis l'assistant CapMarchés 🤖 Voici ce que je sais faire :\n"
     "• « opportunités » — voir les appels d'offres qui correspondent à votre profil\n"
     "• « synthèse » — recevoir votre récapitulatif\n"
     "• « profil » — ajuster vos préférences\n\n"
-    "Pour une gestion complète, ouvrez votre dashboard Soukna."
+    "Pour une gestion complète, ouvrez votre dashboard CapMarchés."
 )
 
 PROFILE_HOWTO_TEXT = (
     "Pour ajuster votre profil, indiquez par exemple :\n"
     "« secteur : Informatique, région : Casablanca »\n\n"
-    "Vous pouvez aussi tout gérer depuis votre dashboard Soukna."
+    "Vous pouvez aussi tout gérer depuis votre dashboard CapMarchés."
 )
 
 PROFILE_UPDATED_TEXT = "✅ Profil mis à jour. Vos prochaines synthèses en tiendront compte."
@@ -68,7 +69,18 @@ def response_node(state: AgentState) -> dict[str, Any]:
     intent = state.get("intent", "other")
     company = state.get("company")
 
-    if intent in {"opportunities", "digest_request"}:
+    if intent == "dashboard_help":
+        url = f"{APP_URL.rstrip('/')}/dashboard"
+        reply = {
+            "ar": f"تجد فرصك وتقرير اليوم في لوحة CapMarchés. سجّل الدخول هنا: {url}",
+            "en": f"Find your opportunities and today's report in your CapMarchés dashboard: {url}",
+        }.get(state.get("language"), f"Vos opportunités et la synthèse du jour sont dans votre tableau de bord CapMarchés. Connectez-vous ici : {url}")
+    elif intent == "account_required":
+        reply = {
+            "ar": "اربط هذا الرقم بحساب CapMarchés نشط للوصول إلى فرص شركتك.",
+            "en": "Link this number to an active CapMarchés account to access company opportunities.",
+        }.get(state.get("language"), "Associez ce numéro à un compte CapMarchés actif pour accéder aux opportunités de votre entreprise.")
+    elif intent in {"opportunities", "digest_request"}:
         reply = state.get("digest_text") or FALLBACK_TEXT
     elif intent == "faq":
         # Rédigé par faq_node (RAG Astra) ; repli local si absent.

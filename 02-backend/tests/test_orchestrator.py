@@ -64,3 +64,40 @@ def test_language_detection_arabic():
     assert heuristic_intent("شنو هي الخدمة؟")["language"] == "ar"
     assert heuristic_intent("Comment ça marche ?")["language"] == "fr"
     assert heuristic_intent("How much is it?")["language"] == "en"
+
+
+
+def test_whatsapp_sender_is_normalized_and_ambiguous_numbers_are_rejected(monkeypatch):
+    from app import db
+
+    company = {"phone": "+212600000123"}
+    def lookup(sql, params):
+        assert "regexp_replace" in sql
+        assert params == ("212600000123",)
+        return [company]
+
+    monkeypatch.setattr(db, "query", lookup)
+    assert db.get_company_by_phone("212600000123") == company
+    assert db.get_company_by_phone("+212 600 000 123") == company
+    monkeypatch.setattr(db, "query", lambda *_: [company, company])
+    assert db.get_company_by_phone("212600000123") is None
+
+
+def test_whatsapp_dashboard_question_answers_with_link_without_generating_digest(monkeypatch):
+    import asyncio
+    from app.nodes import orchestrator, response
+
+    company = {"id": "company-test", "status": "active"}
+    monkeypatch.setattr(orchestrator.db, "get_company_by_phone", lambda _: company)
+    monkeypatch.setattr(response, "APP_URL", "https://capmarches.example")
+    monkeypatch.setattr(response, "send_whatsapp", lambda *_: (True, "simulated"))
+    state = {
+        "message": "Bonjour, où puis-je consulter mes opportunités et le rapport du jour ?",
+        "sender_phone": "212600000123",
+    }
+    routed = asyncio.run(orchestrator.orchestrator_node(state))
+    assert routed["intent"] == "dashboard_help"
+    reply = asyncio.run(response.response_node(state | routed))
+    assert "https://capmarches.example/dashboard" in reply["reply_text"]
+    assert "CapMarchés" in reply["reply_text"]
+    assert reply["whatsapp_sent"] is True
