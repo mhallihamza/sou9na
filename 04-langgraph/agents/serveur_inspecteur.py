@@ -116,8 +116,7 @@ def _collecter_documents(donnees: dict) -> dict:
         workers=workers, all_tenders=True, batch_size=workers * 2,
         time_budget=float(os.getenv("DOCUMENT_PORTAL_SECONDS", "540")),
     )
-    if rapport["source_documents"] == "storage_indisponible":
-        raise RuntimeError("Supabase Storage indisponible pour la collecte documentaire")
+
     rapport["ao_maroc"] = run_ao_fallback(
         date, float(os.getenv("DOCUMENT_FALLBACK_SECONDS", "240")),
         portal_unavailable=rapport["source_documents"] == "portail_indisponible",

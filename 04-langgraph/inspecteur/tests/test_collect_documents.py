@@ -34,12 +34,13 @@ def test_run_documents_drains_queue_and_fetches_each_canonical_url_once(monkeypa
         return etats.pop(0)
 
     def faux_fetch(tender, uploader):
+        assert uploader is None
         appels.append(tender["reference"])
         return tender["reference"], {"saved": 1, "signals": {"caution_mad": 1000}, "error": None}
 
     monkeypatch.setattr(collect_documents, "_pending", faux_pending)
     monkeypatch.setattr(collect_documents, "_fetch_one", faux_fetch)
-    monkeypatch.setattr(collect_documents, "make_uploader", lambda: (lambda path, data: path))
+    monkeypatch.setattr(collect_documents, "make_uploader", lambda: None)
     monkeypatch.setattr(collect_documents.db_cps, "execute",
                         lambda sql, params=(): ecritures.append((sql, params)))
 
