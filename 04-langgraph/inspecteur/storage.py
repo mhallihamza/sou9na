@@ -116,6 +116,10 @@ def _upload_resumable(base, key, bucket, path, data, content_type):
                 offset = next_offset
 
 
+def has_storage_credentials() -> bool:
+    return _creds() is not None
+
+
 def make_uploader(bucket: str = "cps-originaux") -> Callable[[str, bytes], str] | None:
     """Retourne un callable compatible cps_ingest.storage_uploader, ou None
     si les credentials Supabase sont absents (mode dégradé : pas d'upload)."""

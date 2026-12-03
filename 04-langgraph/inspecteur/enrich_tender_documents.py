@@ -31,7 +31,7 @@ import cps_ingest
 import db_cps
 from inspecteur.tender_lots import extract_lots
 from scrape_portal import portal_identity
-from storage import download_bytes, make_uploader, upload_bytes
+from storage import download_bytes, has_storage_credentials, make_uploader, upload_bytes
 
 ARCHIVE_BUCKET = "tender-originaux"
 
@@ -270,7 +270,7 @@ def run_ao_fallback(date_cible, seconds, portal_unavailable=False):
             if not name or item["id"] not in refs or Path(name).name != name:
                 continue
             downloaded += 1
-            result = _ingest((refs[item["id"]], item["document_source"], root / name), uploader, True)
+            result = _ingest((refs[item["id"]], item["document_source"], root / name), uploader, uploader is not None)
             extracted = sum(x["status"] == "extracted" or x.get("reason") == "already_ingested"
                             for x in result["documents"] if x.get("filename", "").lower().endswith(".pdf"))
             if extracted:
@@ -381,9 +381,10 @@ def _process_stored(row, uploader):
 def process_stored_tenders(workers, date_cible=None, seconds=None):
     if seconds is not None and seconds <= 0:
         return {"attempted": 0, "pending": None}
+    if not has_storage_credentials():
+        return {"attempted": 0, "pending": None, "pdf_extracted": 0,
+                "status": "storage_unavailable"}
     uploader = make_uploader()
-    if uploader is None:
-        raise RuntimeError("Supabase Storage credentials are required")
     rows = db_cps.query(
         "SELECT d.id,d.reference,d.storage_bucket,d.storage_path,d.sha256,d.filename,d.mime,d.source_url "
         "FROM tender_documents d JOIN tenders t USING (reference) "
