@@ -1058,6 +1058,7 @@ export default function AdminPage() {
                 <div>
                   <span className="text-[10px] uppercase font-bold tracking-wider text-terra">{t("drawerTelemetry")}</span>
                   <h2 className="font-display font-bold text-xl text-ink leading-tight mt-1">Trace {trace.request.id.slice(0, 8)}</h2>
+                  <code className="block break-all text-xs text-muted mt-1">{trace.request.id}</code>
                   <p className="text-xs text-muted mt-1">
                     {trace.request.route} · {trace.request.outcome} · {fmtMs(trace.request.latency_ms)}
                   </p>

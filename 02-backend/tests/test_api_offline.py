@@ -19,6 +19,24 @@ def test_health():
     assert r.json()["status"] == "ok"
 
 
+def test_http_error_has_correlated_log_without_query_string(monkeypatch):
+    from uuid import UUID
+
+    from app import config, db
+
+    records = []
+    monkeypatch.setattr(config, "DATABASE_URL", "mock")
+    monkeypatch.setattr(db, "record_http_request", lambda *args: records.append(args))
+
+    response = client.post("/run?token=private")
+    correlation_id = response.headers["X-Correlation-ID"]
+    assert response.status_code == 401
+    assert str(UUID(correlation_id)) == correlation_id
+    assert len(records) == 1
+    assert records[0][:3] == (correlation_id, "POST /run", 401)
+    assert records[0][3] >= 0
+
+
 def test_webhook_verify_wrong_token():
     r = client.get("/webhook", params={
         "hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "123456",

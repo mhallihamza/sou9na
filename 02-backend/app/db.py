@@ -996,6 +996,18 @@ def start_request(message_id: str, sender_phone: str) -> str:
     return rows[0]["id"]
 
 
+def record_http_request(request_id: str, route: str, status: int, duration_ms: int) -> None:
+    execute(
+        """
+        INSERT INTO lg_requests
+          (id, route, outcome, error, started_at, finished_at, latency_ms)
+        VALUES (%s, %s, %s, %s, now() - %s * interval '1 millisecond', now(), %s)
+        """,
+        (request_id, route, "error" if status >= 400 else "ok",
+         f"HTTP {status}" if status >= 400 else None, duration_ms, duration_ms),
+    )
+
+
 def finalize_request(request_id: str, *, route: str, outcome: str,
                      error: str | None = None,
                      llm_usage: dict[str, int] | None = None) -> None:
@@ -1123,6 +1135,7 @@ def agent_stats(hours: float = 24) -> list[dict[str, Any]]:
                count(*) FILTER (WHERE detail LIKE 'error:%%') AS errors
         FROM lg_logs
         WHERE created_at > now() - %s * INTERVAL '1 hour'
+          AND COALESCE(detail, '') NOT LIKE 'skipped:%%'
         GROUP BY agent ORDER BY calls DESC
         """,
         (hours,),
@@ -1135,7 +1148,7 @@ def request_stats(hours: float = 24) -> dict[str, Any]:
         SELECT count(*) AS total,
                count(*) FILTER (WHERE outcome = 'ok') AS ok,
                count(*) FILTER (WHERE outcome = 'error') AS errors,
-               count(*) FILTER (WHERE route = 'pipeline') AS pipeline_runs,
+               count(*) FILTER (WHERE route IN ('pipeline', 'pipeline_manual')) AS pipeline_runs,
                ROUND(AVG(latency_ms)::numeric, 0) AS avg_latency_ms,
                ROUND(percentile_cont(0.95) WITHIN GROUP
                      (ORDER BY latency_ms)::numeric, 0) AS p95_latency_ms,

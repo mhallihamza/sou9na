@@ -69,7 +69,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     Un request_id permet de rapprocher la réponse client du log serveur.
     Les détails ne sont renvoyés que si un flag DEBUG-like est activé.
     """
-    request_id = uuid.uuid4().hex
+    request_id = getattr(request.state, "correlation_id", None) or str(uuid.uuid4())
     _logger.error(
         "Unhandled error request_id=%s path=%s: %s: %s",
         request_id, request.url.path, type(exc).__name__, exc,
@@ -78,13 +78,55 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     contenu: dict[str, Any] = {"detail": "Internal server error", "request_id": request_id}
     if _debug_errors():
         contenu["detail"] = f"erreur serveur : {type(exc).__name__}: {str(exc)[:200]}"
-    return JSONResponse(status_code=500, content=contenu)
+    response = JSONResponse(status_code=500, content=contenu, headers={"X-Correlation-ID": request_id})
+    _attach_http_trace(request, response, request_id)
+    return response
+
+
+def _attach_http_trace(request: Request, response: Response, request_id: str) -> None:
+    route = getattr(request.scope.get("route"), "path", None)
+    if (
+        not config.DATABASE_URL or not route or request.method == "OPTIONS"
+        or route in {"/health", "/run/{batch_id}"}
+        or route.startswith(("/observability", "/monitoring"))
+    ):
+        return
+    started = getattr(request.state, "trace_started", time.monotonic())
+    duration_ms = round((time.monotonic() - started) * 1000)
+
+    def record() -> None:
+        try:
+            db.record_http_request(
+                request_id, f"{request.method} {route}", response.status_code, duration_ms,
+            )
+        except Exception:
+            _logger.warning("HTTP telemetry write failed for %s", request_id)
+
+    tasks = BackgroundTasks()
+    if response.background:
+        tasks.add_task(response.background)
+    tasks.add_task(record)
+    response.background = tasks
+
+
+@app.middleware("http")
+async def trace_http_requests(request: Request, call_next):
+    request_id = str(uuid.uuid4())
+    request.state.correlation_id = request_id
+    request.state.trace_started = time.monotonic()
+    response = await call_next(request)
+    response.headers["X-Correlation-ID"] = request_id
+    _attach_http_trace(request, response, request_id)
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Correlation-ID"],
 )
 
 app.include_router(dashboard_router)

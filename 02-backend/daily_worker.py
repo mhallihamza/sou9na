@@ -149,12 +149,12 @@ def run_job(job: dict) -> None:
                 tokens = mesure.get("usage") or {}
                 for key in usage:
                     usage[key] += int(tokens.get(key) or 0)
-                detail = f"{mesure['etape']} · {mesure['status']}"
+                detail = f"{mesure['status']}: {mesure['etape']}"
                 if tokens:
                     detail += f" · {tokens.get('in', 0)} in / {tokens.get('out', 0)} out"
                 db.log_agent(request_id, mesure["agent"], mesure["duration_s"], detail)
             db.log_agent(request_id, "regisseur", time.monotonic() - started,
-                         "Run terminé" if not exc else f"Échec : {str(exc)[:260]}")
+                         "ok: run terminé" if not exc else f"error: {str(exc)[:260]}")
             db.finalize_request(
                 request_id, route="pipeline_manual" if job["batch_id"] else "pipeline",
                 outcome="ok" if not exc else "error",
