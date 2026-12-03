@@ -7,8 +7,14 @@
 from __future__ import annotations
 
 import os
+import re
 import time
-from urllib.parse import quote, urljoin
+from datetime import date
+from html.parser import HTMLParser
+from threading import Lock
+from urllib.error import HTTPError
+from urllib.parse import urljoin
+from urllib.request import Request, urlopen
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -20,27 +26,60 @@ DELAI_S = float(os.environ.get("DELAI_ENTRE_APPELS_S", "2"))
 CONTACT = os.environ.get("CONTACT_BOT", "contact@sou9na.ma")
 
 USER_AGENT = f"Sou9naBot/1.0 (+{CONTACT})"
+SEARCH_PATH = "/index.php?page=entreprise.EntrepriseAdvancedSearch"
+SEARCH_PREFIX = "ctl0$CONTENU_PAGE$AdvancedSearch$"
+NEXT_PAGE = re.compile(
+    r'id="ctl0_CONTENU_PAGE_resultSearch_PagerBottom_(ctl\d+)"'
+    r'[^>]*>\s*<img[^>]*fleche-suivant'
+)
+MAX_PAGES = 100
 
 # Timestamp du dernier appel — pour le débit limité.
 _dernier_appel = 0.0
+_verrou_appels = Lock()
 
 
 def _attendre_delai() -> None:
     """Débit limité : jamais deux requêtes plus vite que DELAI_S."""
     global _dernier_appel
-    pause = DELAI_S - (time.time() - _dernier_appel)
-    if pause > 0:
-        time.sleep(pause)
-    _dernier_appel = time.time()
+    with _verrou_appels:
+        pause = DELAI_S - (time.monotonic() - _dernier_appel)
+        if pause > 0:
+            time.sleep(pause)
+        _dernier_appel = time.monotonic()
+
+
+class _PortailForm(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fields: dict[str, str] = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "input":
+            return
+        attributes = dict(attrs)
+        name = attributes.get("name")
+        if name and attributes.get("type", "text") in {"hidden", "text"}:
+            self.fields[name] = attributes.get("value") or ""
+
+
+def _form_fields(html: str) -> dict[str, str]:
+    form = _PortailForm()
+    form.feed(html)
+    return form.fields
 
 
 def robots_autorise(chemin: str) -> bool:
     """robots.txt du portail — si illisible, on refuse (par excès de prudence)."""
     try:
         parser = RobotFileParser()
-        parser.set_url(urljoin(BASE_URL, "/robots.txt"))
-        parser.read()
+        robots_url = urljoin(BASE_URL, "/robots.txt")
+        request = Request(robots_url, headers={"User-Agent": USER_AGENT})
+        with urlopen(request, timeout=10) as response:
+            parser.parse(response.read().decode("utf-8").splitlines())
         return parser.can_fetch(USER_AGENT, urljoin(BASE_URL, chemin))
+    except HTTPError as err:
+        return err.code in (404, 410)
     except Exception:
         return False
 
@@ -51,32 +90,51 @@ def rechercher_avis_portail(date_iso: str) -> dict:
     Ce client ne parse rien : il ramène le HTML. L'extraction structurée
     (référence, organisme, montant…) est le travail d'INSPECTEUR.
     """
-    if not robots_autorise("/"):
+    if not robots_autorise(SEARCH_PATH):
         return {"erreur": "robots_interdit",
-                "detail": "robots.txt du portail interdit ce chemin — collecte refusée"}
+                "detail": "Règles robots.txt indisponibles ou recherche non autorisée."}
 
-    # Page de recherche « avis d'appels d'offres » filtrée par date de publication.
-    chemin = (
-        "/index.php/x/avis-dappels-doffres?"
-        f"filter_mode_dacces_par_mot_cle=&zone=all&departement=&date_debut="
-        f"{quote(date_iso)}&date_fin={quote(date_iso)}"
-    )
-    url = urljoin(BASE_URL, chemin)
+    url = urljoin(BASE_URL, SEARCH_PATH)
+    date_portail = date.fromisoformat(date_iso).strftime("%d/%m/%Y")
+    criteres = {
+        SEARCH_PREFIX + "dateMiseEnLigneCalculeStart": date_portail,
+        SEARCH_PREFIX + "dateMiseEnLigneCalculeEnd": date_portail,
+    }
+    submit = SEARCH_PREFIX + "lancerRecherche"
+    action = {submit: "Lancer la recherche", "PRADO_POSTBACK_TARGET": submit}
+    pages = []
+    pages_vues = set()
 
     try:
-        _attendre_delai()
         with httpx.Client(
             headers={"User-Agent": USER_AGENT},
             timeout=30,
             follow_redirects=True,
         ) as client:
+            _attendre_delai()
             reponse = client.get(url)
             reponse.raise_for_status()
-            return {
-                "date": date_iso,
-                "source": "portail",
-                "pages": [{"url": url, "contenu": reponse.text}],
-            }
+            for _ in range(MAX_PAGES):
+                fields = _form_fields(reponse.text)
+                if not fields.get("PRADO_PAGESTATE"):
+                    return {"erreur": "portail_indisponible", "detail": "Formulaire de recherche introuvable."}
+                _attendre_delai()
+                reponse = client.post(url, data={**fields, **criteres, **action})
+                reponse.raise_for_status()
+                html = reponse.text
+                references = tuple(re.findall(r"refConsultation=(\d+)", html))
+                if references and references in pages_vues:
+                    return {"erreur": "portail_indisponible", "detail": "Le portail a répété une page de résultats."}
+                pages_vues.add(references)
+                pages.append({"url": str(reponse.url), "contenu": html})
+                suivante = NEXT_PAGE.search(html)
+                if not suivante:
+                    return {"date": date_iso, "source": "portail", "pages": pages}
+                action = {
+                    "PRADO_POSTBACK_TARGET": f"ctl0$CONTENU_PAGE$resultSearch$PagerBottom${suivante[1]}",
+                    "PRADO_POSTBACK_PARAMETER": "next",
+                }
+            return {"erreur": "portail_indisponible", "detail": "Limite de pagination atteinte."}
     except httpx.HTTPStatusError as err:
         return {"erreur": "portail_erreur_http", "detail": f"HTTP {err.response.status_code}"}
     except httpx.HTTPError as err:

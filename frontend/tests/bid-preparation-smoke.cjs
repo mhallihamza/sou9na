@@ -85,6 +85,11 @@ const fixed="2026-12-15";
     opened++;
     return route.fulfill({json:currentRoom()});
    }
+   if(p==="/rooms/room-test/items/identification/document-review"){
+    assert.deepEqual(route.request().postDataJSON(), {version_id:"v1",language:ar?"ar":"fr"});
+    return route.fulfill({json:{ai_status:"reviewed",facts:[{field:"expiry_date",value:"2026-12-10",locator:"p. 2",quote:"Date d’expiration : 10/12/2026"}],
+      checks:[{field:"expiry_date",state:"mismatch",expected:"2026-12-15",observed:"2026-12-10"}]}});
+   }
    if(p==="/rooms/room-test/items/identification"){
     const body=route.request().postDataJSON();
     assert.equal(body.document_version_id,"v1");
@@ -165,10 +170,13 @@ const fixed="2026-12-15";
   await vaultSearch.fill("renommé");
   assert.equal(await page.locator("select[name=doc] option").count(),2);
   await page.locator("select[name=doc]").selectOption("v1");
+  await page.getByRole("button",{name:ar?"قارن الوثيقة مع المتطلب بالذكاء الاصطناعي":"Comparer la pièce avec l’exigence (IA)"}).click();
+  await page.getByText(ar?"رُصد اختلاف":"Écart détecté",{exact:true}).waitFor();
+  await page.getByText(/Date d.expiration : 10\/12\/2026/).waitFor();
   if(!ar) await shot("03-vault-selector");
   await page.locator("select[name=confirmation]").selectOption("reviewed");
   await page.getByRole("button",{name:ar?"حفظ هذه الوثيقة":"Enregistrer cette pièce"}).click();
-  await page.getByText(ar?"تم تنفيذ الإجراء.":"Action terminée.",{exact:true}).waitFor();
+  await page.getByText(ar?"حُفظت الوثيقة وسجلت شركتك مراجعتها.":"Pièce enregistrée et marquée comme vérifiée par votre entreprise.",{exact:true}).waitFor();
   await page.getByRole("button",{name:ar?"نماذج Word":"Modèles Word",exact:true}).click();
   await page.getByText(ar?"إنشاء بطاقة تعريف الشركة":"Créer une fiche d’identité",{exact:true}).waitFor();
   await steps.getByRole("button",{name:ar?"العرض التقني":"Proposition technique",exact:true}).click();

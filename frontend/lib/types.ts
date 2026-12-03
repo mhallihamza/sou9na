@@ -248,6 +248,11 @@ export type DashboardResponse = {
 export type ChatResponse = {
   texte: string;
   citation: Citation | null;
+  citations?: { reference: string; filename: string; article?: string | null; pages: string | number; excerpt?: string }[];
   hitl: boolean;
-  donnees: Record<string, unknown>;
+  donnees: Record<string, unknown> & {
+    reference?: string;
+    lot?: number;
+    opportunities?: { reference: string; label: string; lot?: number | null }[];
+  };
 };

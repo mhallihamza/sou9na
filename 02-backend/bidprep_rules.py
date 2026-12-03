@@ -13,6 +13,112 @@ ROW = re.compile(r"^(\d{1,4})\.\s+(.+?)\s+×\s+(\d[\d\s.,]*)$")
 RECEIPT = re.compile(r"(?:r[ée]c[ée]piss[ée]|justificatif|preuve).{0,80}caution(?:nement)? provisoire", re.I)
 SIGNATORY = re.compile(r"pouvoirs?.{0,50}(?:signataire|personne qui agit|signature)", re.I)
 
+ADMIN_HEADINGS = {
+    "pieces administratives au depot": "submission",
+    "pieces administratives demandees": "submission",
+    "pieces demandees a l'attributaire pressenti": "after_selection",
+    "pieces signees et premier dossier electronique": "submission",
+    "cps et rc signes": "submission",
+    "pieces justificatives a fournir": "unclassified",
+    "pieces de l'offre financiere": "finance",
+}
+
+# Stable document identities are separate from vault classifications.
+ADMIN_DOCUMENTS = (
+    ("signer", "Pouvoir du signataire", "authority", "represented", r"justifiant les pouvoirs|pouvoirs? (?:du signataire|conferes a la personne)"),
+    ("delegation", "Acte de délégation du signataire", "authority", "delegated", r"(?:delegue|delegation).{0,65}(?:pouvoir|signature|tierce)"),
+    ("declaration", "Déclaration sur l’honneur", "administrative", None, r"declaration sur l.honneur"),
+    ("guarantee", "Justificatif de caution", "guarantee", None, r"recepisse du cautionnement|attestation de la caution personnelle et solidaire"),
+    ("group", "Convention constitutive du groupement", "administrative", "group", r"convention constitutive du groupement"),
+    ("tax", "Attestation de régularité fiscale", "fiscal", None, r"attestation fiscale|attestation (?:du|par le) percepteur|situation fiscale reguliere"),
+    ("social", "Attestation de régularité CNSS", "cnss", None, r"caisse nationale de securite sociale|attestation cnss"),
+    ("registration", "Certificat d’immatriculation au registre du commerce", "rc", "registered", r"certificat d.immatriculation au registre de commerce|(?:extrait|copie).{0,50}registre du commerce|modele\s*(?:n[°o.]?\s*)?9\b"),
+    ("insurance", "Attestation d’assurance", "insurance", None, r"attestation d.assurance"),
+    ("signed_rc", "Règlement de consultation signé (RC)", "administrative", None, r"reglement de consultation\s*(?:paraphe|signe)|reglement de consultationparaphe|\brc signes?\b"),
+    ("signed_cps", "Cahier des prescriptions spéciales signé (CPS)", "administrative", None, r"cahier des prescriptions speciales.{0,110}(?:paraphe|signe)|\bcps (?:et rc )?signes?\b"),
+)
+
+
+def profile_applicability(condition, company):
+    """Resolve positive profile evidence. Signing and grouping choices belong to the bid."""
+    if condition == "registered" and str(company.get("rc") or "").strip():
+        return True
+    if condition == "represented" and re.search(
+        r"(?:^|\s)(?:s\.?\s*a\.?\s*r\.?\s*l\.?(?:\s+a\.?\s*u\.?)?|s\.?\s*a\.?|s\.?\s*a\.?\s*s\.?|coopérative)$",
+        str(company.get("name") or "").strip(), re.IGNORECASE,
+    ):
+        return True
+    return None
+
+
+def effective_applicability(source, company):
+    inferred = profile_applicability(source.get("condition"), company)
+    if inferred is not None:
+        return {**source, "applicable": inferred, "applicability_origin": "profile"}
+    return source
+
+ATTACHMENT_LINE = re.compile(
+    r"^(?:(?:[a-z]|\d+)\s*[).:-]\s*)?(?:l'|le |la |les |un |une |des )?"
+    r"(?:attestations?|certificats?|autorisations?|declarations?|copies?|engagements?|fiches?|extraits?)\b"
+)
+
+
+def administrative_checklist(items):
+    """Split official section summaries into documented, independent attachments."""
+    from opportunity_requirements import folded
+
+    documents, headings = {}, []
+    for item in items:
+        source = item["source"]
+        title = folded(source.get("section_heading") or item["title"])
+        stage = ADMIN_HEADINGS.get(title)
+        if stage is None or source.get("guidance"):
+            continue
+        headings.append(item)
+        if stage == "finance":
+            continue
+        fragments = re.split(r"\s*•\s*|\s+(?=[a-z]\)\s)", item["requirement"], flags=re.I)
+        item_stage = item["stage"] if stage == "unclassified" else stage
+        for code, label, kind, condition, pattern in ADMIN_DOCUMENTS:
+            for fragment in fragments:
+                normalized = folded(fragment)
+                if not re.search(pattern, normalized):
+                    continue
+                applies_when = condition
+                if re.search(r"(?:si|lorsque)\s|le cas echeant|assujetti", normalized) and not applies_when:
+                    applies_when = "specific"
+                identifier = (item_stage, code)
+                if identifier not in documents:
+                    documents[identifier] = {
+                        "key": source_key(["administrative-document", item_stage, code]),
+                        "title": label, "requirement": fragment, "stage": item_stage,
+                        "source": {**source, "envelope": "administratif", "category": "administrative",
+                                   "document_type": kind, "admin_document": code, "condition": applies_when,
+                                   "initial_stage": item_stage, "check": kind if kind in {"guarantee", "authority"} else None},
+                    }
+                break
+        # Keep other explicitly enumerated documents attachable, including
+        # tender-specific certificates outside the standard checklist.
+        if title not in {"pieces administratives au depot", "pieces demandees a l'attributaire pressenti"}:
+            continue
+        for fragment in fragments:
+            normalized = folded(fragment.strip()).strip(" *-•")
+            if (not ATTACHMENT_LINE.match(normalized) or re.search(r"procuration|extrait des statuts|proces-verbal", normalized)
+                    or any(re.search(pattern, normalized) for *_, pattern in ADMIN_DOCUMENTS)):
+                continue
+            code = "other:" + source_key(normalized)
+            label = re.sub(r"^(?:[a-z]|\d+)\s*[).:-]\s*", "", fragment.strip(" *-"), flags=re.I)
+            documents[(item_stage,code)] = {
+                "key": source_key(["administrative-document", item_stage, code]),
+                "title": label[:105].strip(), "requirement": fragment, "stage": item_stage,
+                "source": {**source, "envelope":"administratif", "category":"administrative", "document_type":"administrative",
+                           "admin_document":code, "initial_stage":item_stage,
+                           "condition":"specific" if re.search(r"\b(?:si|lorsque)\s|le cas echeant",normalized) else None,
+                           "mandatory":False if re.search(r"\bfacultati",normalized) else True},
+            }
+    return headings, [item for (stage, code), item in documents.items() if stage != "unclassified"
+                      or not any((known, code) in documents for known in ("submission", "after_selection"))]
+
 
 def today() -> date:
     return datetime.now(CASABLANCA).date()
@@ -170,7 +276,11 @@ def preparation_audit(room, items, pricing, today_value, lines=()):
     if not room.get("scope_reviewed") or not items:
         issue("scope", "blocker", "Valider le périmètre et la liste des pièces à partir du DCE.")
     for item in items:
-        if item["stage"] == "after_selection" or item["source"].get("exempt") or item["source"].get("mandatory") is False:
+        source = item["source"]
+        if item["stage"] == "after_selection" or source.get("exempt") or source.get("guidance") or source.get("applicable") is False or source.get("mandatory") is False:
+            continue
+        if source.get("condition") and source.get("applicable") is None:
+            issue("piece", "blocker", item["title"] + " · applicabilité à préciser.", source, item)
             continue
         status = document_status(item if item.get("document_version_id") else None, validation_date)
         check=item["source"].get("check")

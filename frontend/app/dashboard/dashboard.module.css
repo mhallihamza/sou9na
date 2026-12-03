@@ -176,7 +176,7 @@
   .brand { margin: 0 4px; }
   .workspaceAccount { display: none; }
   .topbar { position: relative; }
-  .nav { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); grid-column: 1 / -1; gap: 3px; }
+  .nav { display: grid; grid-template-columns: repeat(9,minmax(0,1fr)); grid-column: 1 / -1; gap: 3px; }
   .nav :is(button,a) { flex-direction: column; justify-content: center; text-align: center; position: relative; font-size: 11px; }
   .nav small { position: absolute; inset-inline-end: 4px; inset-block-start: 3px; }
 }
@@ -189,7 +189,7 @@
   .headerTools { margin-inline-start: auto; flex-wrap: wrap; gap: 4px; }
   .globalSearch { max-inline-size: none; flex: 1 1 100%; order: 1; }
   .breadcrumb { display: none; }
-  .nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .nav :is(button,a) { display: flex; flex-direction: column; justify-content: start; text-align: center; position: relative; overflow-wrap: anywhere; font-size: 10px; min-block-size: 48px; padding: 4px 2px; gap: 3px; }
   .nav small { position: absolute; inset-inline-end: 5px; inset-block-start: 4px; }
   .metrics { gap: 6px; }

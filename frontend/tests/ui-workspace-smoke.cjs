@@ -100,7 +100,7 @@ async function noOverflow(page, label) {
         assert.equal(await sidebar.evaluate(el=>getComputedStyle(el).position),"fixed");
         await page.evaluate(()=>window.scrollTo(0,400));
         assert.equal(Math.round((await sidebar.boundingBox()).y),0);
-        const last=sidebar.getByRole("link",{name:"Rappels de dossier",exact:true});
+        const last=sidebar.getByRole("link",{name:"Paramètres",exact:true});
         await last.focus();
         assert(await last.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0 && r.bottom<=innerHeight+1;}));
       } else {
@@ -111,7 +111,7 @@ async function noOverflow(page, label) {
         assert.equal(Math.round((await sidebar.boundingBox()).y),0);
       }
       assert.equal(await sidebar.locator("nav").count(),1);
-      assert.equal(await sidebar.locator("nav").getByRole("link").count()+await sidebar.locator("nav").getByRole("button").count(),8);
+      assert.equal(await sidebar.locator("nav").getByRole("link").count()+await sidebar.locator("nav").getByRole("button").count(),9);
       await noOverflow(page,"dashboard "+lang);
       const headerStyle = locator => locator.evaluate(element=>{
         const surface=getComputedStyle(element);
@@ -142,7 +142,8 @@ async function noOverflow(page, label) {
         ["/preparation?view=alerts","reminders"], ["/preparation?reference="+reference+"&lot=2","prep-entry"],
       ];
       for(const [url,name] of destinations) {
-        await page.goto(base+url);
+        if(name==="settings") await sidebar.getByRole("link",{name:ar?"الإعدادات":"Paramètres",exact:true}).click();
+        else await page.goto(base+url);
         const ws=page.locator("[data-company-workspace]");
         await ws.waitFor();
         await ws.locator("main h1").first().waitFor();
@@ -165,6 +166,7 @@ async function noOverflow(page, label) {
         }
         if(name==="settings") {
           await page.locator('input[autocomplete="new-password"]').first().waitFor();
+          assert.equal(await sidebar.getByRole("link",{name:ar?"الإعدادات":"Paramètres",exact:true}).getAttribute("aria-current"),"page");
           assert.equal(await page.locator('input[type="email"]').count(),1);
           assert.equal(await page.locator('input[type="tel"]').inputValue(),"+212600000001");
           const phone=page.locator("form").filter({has:page.locator('input[type="tel"]')});

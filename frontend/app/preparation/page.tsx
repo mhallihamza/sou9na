@@ -20,13 +20,14 @@ import type { Lang, Opportunity, OpportunityAction } from "@/lib/types";
 type Locator = { filename?: string; article?: string; pages?: string; initial_stage?: string; check?: string;
   envelope?:string;
   document_type?: string; category?: string; mandatory?: boolean | null; exempt?: boolean; area?: string; section?: string;
-  official_quantity?: string; official_designation?: string; reference_threshold?: { minimum_count:number; estimate_percent:number } };
+  official_quantity?: string; official_designation?: string; guidance?:boolean; condition?:string; applicable?:boolean|null; applicability_origin?: "profile"; admin_document?: string;
+  reference_threshold?: { minimum_count:number; estimate_percent:number } };
 type VaultDoc = { id: string; version_id: string; title: string; filename: string; status: string; document_type: string;
   issuer?: string | null; issue_date?: string | null; expiry_date?: string | null; expiry_not_applicable?: boolean;
-  notes?: string | null; scan_status: string };
+  notes?: string | null; scan_status: string; scan_reason?: string | null };
 type Vault = { types: { code: string; label_fr: string; label_ar: string }[]; documents: VaultDoc[] };
 type Item = { id: string; title: string; requirement: string; source: Locator; stage: string; assignee?: string; due_date?: string; comments?: string; document_version_id?: string; confirmation?: string; document_status: string;
-  filename?: string; expiry_date?: string; section_approved?: boolean; reference_versions?: string[] };
+  filename?: string; issue_date?: string; expiry_date?: string; expiry_not_applicable?: boolean; section_approved?: boolean; reference_versions?: string[] };
 type Line = { id: string; number: string; designation: string; quantity: string | null; unit: string | null; unit_price: string | null; unit_cost: string | null; vat: string | null; technical_version_id?: string; technical_reviewed?: boolean; source?:Locator; line_ht?: string | null };
 type Proposal = { section:string; content:string; revision:number; approved_at?:string };
 type Issue = { code: string; severity: string; message: string; source?: Locator; item_id?:string; area?:string; section?:string };
@@ -117,8 +118,8 @@ function Field({ label, name, type = "text", value, required = false, long = fal
   </label>;
 }
 
-function Form({ children, submit, onSubmit, submitText }: {
-  children: ReactNode; onSubmit(form: FormData): void; submit?: boolean; submitText: string;
+function Form({ children, submit, onSubmit, submitText, feedback }: {
+  children: ReactNode; onSubmit(form: FormData): void; submit?: boolean; submitText: string; feedback?: ReactNode;
 }) {
   function handle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -126,7 +127,7 @@ function Form({ children, submit, onSubmit, submitText }: {
   }
   return <form onSubmit={handle} className="space-y-3">
     <fieldset className={grid} disabled={submit}>{children}</fieldset>
-    <button className={actionClass} type="submit" disabled={submit}>{submitText}</button>
+    <div className="flex flex-wrap items-center gap-3"><button className={actionClass} type="submit" disabled={submit}>{submitText}</button>{feedback}</div>
   </form>;
 }
 
@@ -190,16 +191,37 @@ function DocumentReview({ path, t, lang, ai }: {path:string;t:T;lang:Lang;ai:boo
   </div>;
 }
 
+function VaultDateFields({doc,t}: {doc?:VaultDoc;t:T}) {
+  const [issue,setIssue]=useState(doc?.issue_date ?? "");
+  const [expiry,setExpiry]=useState(doc?.expiry_date ?? "");
+  const [noExpiry,setNoExpiry]=useState(!!doc?.expiry_not_applicable);
+  const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Africa/Casablanca",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const datesChanged=!doc||issue!==(doc.issue_date??"")||expiry!==(doc.expiry_date??"")||noExpiry!==!!doc.expiry_not_applicable;
+  const issueError=datesChanged&&issue>today?t("La date d’émission ne peut pas être dans le futur.","لا يمكن أن يكون تاريخ الإصدار في المستقبل."):"";
+  const expiryError=datesChanged&&!noExpiry&&issue&&expiry&&expiry<issue?t("La date d’expiration doit être égale ou postérieure à la date d’émission.","يجب ألا يسبق تاريخ انتهاء الصلاحية تاريخ الإصدار."):"";
+  return <>
+    <label className="block space-y-1 text-xs font-bold">{t("Date d’émission (facultative)","تاريخ الإصدار (اختياري)")}
+      <input className={fieldClass} name="issue_date" type="date" dir="ltr" value={issue} max={datesChanged?today:undefined} aria-invalid={!!issueError} onChange={event=>setIssue(event.target.value)}/>
+      {issueError&&<span className="block text-red-800" role="alert">{issueError}</span>}
+    </label>
+    <label className="block space-y-1 text-xs font-bold">{t("Date d’expiration (facultative)","تاريخ انتهاء الصلاحية (اختياري)")}
+      <input className={fieldClass} name="expiry_date" type="date" dir="ltr" value={noExpiry?"":expiry} min={datesChanged&&issue?issue:undefined} disabled={noExpiry} aria-invalid={!!expiryError} onChange={event=>setExpiry(event.target.value)}/>
+      {expiryError&&<span className="block text-red-800" role="alert">{expiryError}</span>}
+    </label>
+    <label className="flex min-h-11 items-center gap-2 text-sm sm:col-span-2"><input name="no_expiry" type="checkbox" checked={noExpiry} onChange={event=>setNoExpiry(event.target.checked)}/>{t("Le document indique une validité sans échéance","تنص الوثيقة على صلاحية بلا أجل")}</label>
+    <p className={flow.hint+" sm:col-span-2"}>{t("Reprenez les dates inscrites sur la pièce. Si aucune échéance n’est indiquée, laissez la date vide et la case décochée.","أدخل التواريخ المدونة على الوثيقة. إذا لم تذكر تاريخ انتهاء، اترك الحقل فارغًا والخانة غير محددة.")}</p>
+  </>;
+}
+
 function DocumentMetadataForm({doc,t,run,busy,onClose}: {doc:VaultDoc;t:T;run:Command;busy:boolean;onClose:()=>void}) {
-  const [noExpiry,setNoExpiry]=useState(!!doc.expiry_not_applicable);
   return <div className={flow.attachHelp}>
     <div>
       <h3 className="mb-2 font-bold">{t("Modifier les informations","تعديل بيانات الوثيقة")}</h3>
       <Form submit={busy} submitText={t("Enregistrer les modifications","احفظ التعديلات")} onSubmit={form=>run(async()=>{
         const values={
           title:flat(form,"title"),issuer:optional(form,"issuer"),
-          issue_date:optional(form,"issue_date"),expiry_date:noExpiry ? null : optional(form,"expiry_date"),
-          expiry_not_applicable:noExpiry,notes:optional(form,"notes"),
+          issue_date:optional(form,"issue_date"),expiry_date:optional(form,"expiry_date"),
+          expiry_not_applicable:form.has("no_expiry"),notes:optional(form,"notes"),
         };
         const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>
           value!==(key==="expiry_not_applicable" ? !!doc.expiry_not_applicable : doc[key as keyof typeof values]??null)));
@@ -208,12 +230,7 @@ function DocumentMetadataForm({doc,t,run,busy,onClose}: {doc:VaultDoc;t:T;run:Co
       })}>
         <Field name="title" label={t("Intitulé","عنوان الوثيقة")} value={doc.title} required/>
         <Field name="issuer" label={t("Émetteur","الجهة المصدرة")} value={doc.issuer}/>
-        <Field name="issue_date" label={t("Date d’émission","تاريخ الإصدار")} value={doc.issue_date} type="date"/>
-        {!noExpiry&&<Field name="expiry_date" label={t("Date d’expiration","تاريخ انتهاء الصلاحية")} value={doc.expiry_date} type="date"/>}
-        <label className="flex min-h-11 items-center gap-2 text-sm">
-          <input type="checkbox" checked={noExpiry} onChange={event=>setNoExpiry(event.target.checked)}/>
-          {t("Validité sans échéance","صلاحية بلا أجل")}
-        </label>
+        <VaultDateFields doc={doc} t={t}/>
         <div className="sm:col-span-2"><Field name="notes" label={t("Notes","ملاحظات")} value={doc.notes} long/></div>
         <p className={flow.hint+" sm:col-span-2"}>{t("Un changement de date demande de vérifier à nouveau la pièce dans les dossiers qui l’utilisent.","تعديل التاريخ يستلزم مراجعة الوثيقة مجددًا في ملفات العروض التي تستخدمها.")}</p>
       </Form>
@@ -247,6 +264,21 @@ function VaultPreview({ document, t }: {document:VaultDoc;t:T}) {
   </div>;
 }
 
+function quarantineReason(reason: string | null | undefined, t: T) {
+  switch (reason) {
+    case "scanner_unavailable":
+      return t("Le scanner de sécurité est indisponible. Réessayez plus tard.", "ماسح الأمان غير متاح. أعد المحاولة لاحقًا.");
+    case "scanner_timeout":
+      return t("Le contrôle de sécurité a dépassé le délai prévu. Relancez-le.", "انتهت مهلة الفحص الأمني. أعد تشغيله.");
+    case "scan_unconfirmed":
+      return t("Le scanner n’a pas pu confirmer que le fichier est sûr. Relancez le contrôle.", "لم يؤكد الماسح سلامة الملف. أعد الفحص.");
+    case "threat_detected":
+      return t("Le scanner a détecté une menace. Utilisez une autre copie du document.", "اكتشف الماسح تهديدًا. استخدم نسخة أخرى من الوثيقة.");
+    default:
+      return t("Le motif du précédent contrôle n’est pas enregistré. Relancez le contrôle pour obtenir un résultat.", "سبب الفحص السابق غير مسجّل. أعد الفحص للحصول على نتيجة.");
+  }
+}
+
 function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false }: { data: Vault; t: T; lang:Lang;ai:boolean;run: Command; busy: boolean; requestedType?: string; embedded?:boolean }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -256,7 +288,9 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false
   const [file, setFile] = useState<File | null>(null);
   const [replacement, setReplacement] = useState<VaultDoc | null>(null);
   const [editing,setEditing]=useState<VaultDoc|null>(null);
-  const [history, setHistory] = useState<{ documentId:string; entries:{ id: string; version: number; filename: string; scan_status: string }[] }>();
+  const [history, setHistory] = useState<{ documentId:string; entries:({ id: string; version: number; filename: string } & Pick<VaultDoc,"scan_status"|"scan_reason">)[] }>();
+  const [scanPending, setScanPending] = useState("");
+  const [scanAnnouncement, setScanAnnouncement] = useState<{id: string; message: string}>();
   const [uploadReview,setUploadReview]=useState<ReviewResult|null>(null);
   const [duplicate,setDuplicate]=useState(false);
   const statuses: Record<string, string> = {
@@ -266,6 +300,27 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false
   const filtered = data.documents.filter(doc=>doc.id===editing?.id ||
     ((!status||doc.status===status)&&(!type||doc.document_type===type)
       && `${doc.title} ${doc.filename}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
+  function scanAction(versionId: string, reason?: string | null) {
+    return <div className="flex flex-wrap items-center gap-2">
+      <p className={flow.hint}>{quarantineReason(reason,t)}</p>
+      <button type="button" className={linkClass} disabled={busy || !!scanPending}
+        onClick={()=>run(async()=>{
+          setScanAnnouncement(undefined);
+          setScanPending(versionId);
+          try {
+            const result=await preparation<Pick<VaultDoc,"scan_status"|"scan_reason">>(`/vault/versions/${versionId}/rescan`,"POST");
+            setHistory(current=>current && {...current,entries:current.entries.map(entry=>entry.id===versionId ? {...entry,...result} : entry)});
+            setScanAnnouncement({id:versionId,message:result.scan_status==="clean"
+              ? t("Contrôle de sécurité réussi. Cette version est disponible.", "اجتازت النسخة الفحص الأمني وأصبحت متاحة.")
+              : quarantineReason(result.scan_reason,t)});
+          } finally {
+            setScanPending("");
+          }
+        },false)}>
+        {scanPending===versionId ? t("Contrôle en cours…","الفحص جارٍ…") : t("Relancer le contrôle de sécurité","إعادة الفحص الأمني")}
+      </button>
+    </div>;
+  }
   return <>
     {!embedded && <WorkspaceMetrics items={[
       {label:t("Documents classés","وثائق مصنّفة"),value:data.documents.length},
@@ -294,11 +349,9 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false
         <label className="block space-y-1 text-xs font-bold">{t("Type", "النوع")}<select key={replacement?.id ?? requestedType ?? "new"} name="document_type" className={fieldClass} defaultValue={replacement?.document_type ?? requestedType} required>
           {data.types.map(item=><option key={item.code} value={item.code}>{t(item.label_fr,item.label_ar)}</option>)}
         </select></label>
-        <Field key={replacement?.id ?? "new"} label={t("Intitulé", "العنوان")} name="title" value={replacement?.title} required/>
+        <Field key={`title:${replacement?.id ?? "new"}`} label={t("Intitulé", "العنوان")} name="title" value={replacement?.title} required/>
         <Field label={t("Émetteur (facultatif)", "الجهة المصدرة (اختياري)")} name="issuer"/>
-        <Field label={t("Date d’émission (facultative)", "تاريخ الإصدار (اختياري)")} name="issue_date" type="date"/>
-        <Field label={t("Date d’expiration", "تاريخ الانتهاء")} name="expiry_date" type="date"/>
-        <label className="flex min-h-11 items-center gap-2 text-sm"><input name="no_expiry" type="checkbox"/>{t("Le document indique une validité sans échéance","تؤكد الوثيقة أن صلاحيتها بلا أجل")}</label>
+        <VaultDateFields key={`dates:${replacement?.id ?? "new"}`} t={t}/>
         <details className={flow.disclosure+" sm:col-span-2"}><summary>{t("Ajouter une note (facultatif)","إضافة ملاحظة (اختياري)")}</summary>
           <Field label={t("Notes", "ملاحظات")} name="notes" long/>
         </details>
@@ -335,6 +388,8 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false
             <Badge tone={doc.status==="valid"?"success":doc.status==="unknown"?"neutral":"warning"}>{statuses[doc.status] ?? doc.status}</Badge>
             {doc.scan_status==="clean"&&<button className={linkClass} onClick={()=>run(()=>preparationDownload(`/vault/versions/${doc.version_id}/download`,doc.filename))}>{t("Télécharger","تنزيل")}</button>}
           </div>
+          {doc.scan_status==="quarantined"&&scanAction(doc.version_id,doc.scan_reason)}
+          {scanAnnouncement?.id===doc.version_id&&<p role="status" className={flow.hint}>{scanAnnouncement.message}</p>}
           <details className={flow.disclosure}>
             <summary>{t("Gérer la pièce","إدارة الوثيقة")}</summary>
             <div className="flex flex-wrap gap-2">
@@ -343,12 +398,14 @@ function VaultView({ data, t, lang, ai, run, busy, requestedType, embedded=false
             <button className={linkClass} onClick={()=>{setReplacement(doc); if(uploadPanel.current){uploadPanel.current.open=true;uploadPanel.current.scrollIntoView({block:"start"});}}}>{t("Remplacer","استبدال")}</button>
             <button className={linkClass+" !text-red-800"} onClick={()=>{if(window.confirm(t("Supprimer cette pièce et ses versions ?","حذف هذه الوثيقة وإصداراتها؟")))run(()=>preparation(`/vault/${doc.id}`,"DELETE"));}}>{t("Supprimer","حذف")}</button>
           </div>
-          {editing?.id===doc.id&&<DocumentMetadataForm key={editing.version_id} doc={editing} t={t} run={run} busy={busy} onClose={()=>setEditing(null)}/>}
+          {editing?.id===doc.id&&<DocumentMetadataForm key={`metadata:${editing.version_id}`} doc={editing} t={t} run={run} busy={busy} onClose={()=>setEditing(null)}/>}
           {doc.scan_status==="clean"&&<DocumentReview path={`/vault/versions/${doc.version_id}/review`} t={t} lang={lang} ai={ai}/>}
           <VaultPreview key={doc.version_id} document={doc} t={t}/>
           {history?.documentId===doc.id&&<ul className="space-y-2" aria-label={t("Versions de la pièce","إصدارات الوثيقة")}>{history.entries.map(version=><li key={version.id}>
         <bdi dir="auto">v{version.version} · {version.filename}</bdi>{" "}
         {version.scan_status==="clean"?<button className={linkClass} onClick={()=>run(()=>preparationDownload(`/vault/versions/${version.id}/download`,version.filename))}>{t("Télécharger","تنزيل")}</button>:statuses.quarantined}
+        {version.id!==doc.version_id&&version.scan_status==="quarantined"&&scanAction(version.id,version.scan_reason)}
+        {version.id!==doc.version_id&&scanAnnouncement?.id===version.id&&<p role="status" className={flow.hint}>{scanAnnouncement.message}</p>}
       </li>)}</ul>}
           </details>
         </li>)}</ul>
@@ -461,6 +518,18 @@ const itemStates:Record<string,[string,string]> = {
   complete:["Contrôlé","تمت المراجعة"], missing:["À fournir","مطلوب"], expired:["Expiré","منتهية الصلاحية"],
   review:["À vérifier","تحتاج مراجعة"], na:["Non applicable","غير منطبق"],
 };
+
+function itemReviewReason(item:Item,t:T) {
+  if (item.stage==="unclassified" || !item.document_version_id) return null;
+  if (item.document_status==="quarantined") return t("Contrôle de sécurité en attente","بانتظار الفحص الأمني");
+  if (item.confirmation==="to_sign") return t("À signer","تحتاج إلى توقيع");
+  if (item.document_status==="unknown") {
+    if (!item.issue_date) return t("Date d’émission à renseigner","تاريخ الإصدار مطلوب");
+    if (!item.expiry_date&&!item.expiry_not_applicable) return t("Échéance à préciser","يجب تحديد مدة الصلاحية");
+    return t("Dates à contrôler","التواريخ تحتاج إلى مراجعة");
+  }
+  return null;
+}
 const groups = [
   ["identity","Identification de l’entreprise","تعريف الشركة",["rc","ice","if","patente","identity"]],
   ["legal","Pièces juridiques et administratives","الوثائق القانونية والإدارية",["authority","statutes","insurance"]],
@@ -477,37 +546,113 @@ function itemGroup(item:Item) {
   return groups.find(([, , , types])=>(types as readonly string[]).includes(kind))?.[0] ?? "other";
 }
 
-function VaultSelector({ item, docs, t }: {item:Item;docs:VaultDoc[];t:T}) {
+type ProofReview = {
+  ai_status:string; amount_source?:Locator;
+  facts:{ field:string;value:string;locator:string;quote:string }[];
+  checks:{ field:string;state:"consistent"|"mismatch"|"unknown"|"multiple";expected:string|null;observed:string|null }[];
+};
+
+function ProofComparison({path,version,reference,t,lang,kind}: {path:string;version:string;reference:string;t:T;lang:Lang;kind?:string}) {
+  const [pending,setPending]=useState(false);
+  const [result,setResult]=useState<ProofReview>();
+  const [error,setError]=useState("");
+  const fields:Record<string,string>={issue_date:t("Date d’émission","تاريخ الإصدار"),expiry_date:t("Date d’expiration","تاريخ الانتهاء"),
+    valid_on:t("Échéance par rapport au dépôt","الصلاحية عند الإيداع"),unclassified_date:t("Date dont le rôle reste à confirmer","تاريخ يحتاج إلى تحديد نوعه"),
+    reference:t("Référence de la consultation","مرجع المناقصة"),lot:t("Numéro du lot","رقم الحصة"),amount:t("Montant de la caution","مبلغ الضمان"),specimen:t("Modèle ou pièce non émise","نموذج أو وثيقة غير صادرة")};
+  const labels={consistent:t("Valeurs cohérentes","القيم متوافقة"),mismatch:t("Écart détecté","رُصد اختلاف"),unknown:t("À confirmer","يحتاج إلى تأكيد"),multiple:t("Plusieurs valeurs repérées","رُصدت عدة قيم")};
+  const display=(value:string)=>value==="no_expiry"?t("Sans échéance","بلا أجل"):value;
+  const signatory=kind==="signer"||kind==="delegation";
+  const uncertainDates=result?.checks.filter(check=>signatory&&check.state==="unknown"&&
+    ["issue_date","expiry_date","valid_on"].includes(check.field)) ?? [];
+  async function check() {
+    setPending(true);setError("");setResult(undefined);
+    try { setResult(await preparation<ProofReview>(path,"POST",{version_id:version,language:lang})); }
+    catch (failure) { setError(failure instanceof Error?failure.message:t("Contrôle indisponible.","الفحص غير متاح.")); }
+    finally { setPending(false); }
+  }
+  return <div className="space-y-2">
+    <button type="button" className={linkClass} disabled={pending} onClick={()=>void check()}>{pending?t("Comparaison en cours…","جارٍ فحص المطابقة…"):t("Comparer la pièce avec l’exigence (IA)","قارن الوثيقة مع المتطلب بالذكاء الاصطناعي")}</button>
+    {!result&&<p className={flow.hint}>{t("La comparaison s’appuie sur les passages lisibles du document.","تعتمد المقارنة على المقاطع المقروءة من الوثيقة.")}</p>}
+    {error&&<p role="alert" className="text-sm text-red-800">{error}</p>}
+    {result&&<section aria-label={t("Comparaison de la pièce","مقارنة الوثيقة")} className="space-y-2 rounded-lg border border-line bg-white p-3">
+      <p role="status" className="text-sm font-semibold">{result.ai_status==="local_findings"?t("Points à corriger","نقاط تحتاج إلى تصحيح"):
+        result.ai_status==="reviewed"?t("Résultat de la comparaison","نتيجة المقارنة"):
+        result.ai_status==="no_readable_text"?t("Le texte n’a pas pu être lu. Ouvrez la pièce pour la vérifier.","تعذّرت قراءة النص. افتح الوثيقة لمراجعتها."):
+          t("L’IA est indisponible. Vérifiez la pièce avec la source officielle.","الذكاء الاصطناعي غير متاح. راجع الوثيقة مع المصدر الرسمي.")}</p>
+      <ul className="divide-y divide-line">{result.checks.filter(check=>!uncertainDates.includes(check)).map(check=><li key={check.field} className="space-y-1 py-2 text-sm">
+        {check.field==="signatory_document_kind"?<>
+          <strong>{t("Pièce dans la mauvaise rubrique","الوثيقة في الخانة الخطأ")}</strong>
+          <p>{check.expected==="signer"
+            ?t("Joignez l’extrait des statuts ou le procès-verbal qui établit les pouvoirs du signataire. L’acte de délégation a sa propre rubrique.",
+              "أرفق مقتطفًا من النظام الأساسي أو محضرًا يثبت صلاحية الموقّع. وثيقة التفويض لها خانة خاصة.")
+            :t("Joignez l’acte qui transmet le pouvoir de signer au délégataire.",
+              "أرفق الوثيقة التي تفوّض صلاحية التوقيع.")}{check.observed&&<> · <bdi>{check.observed}</bdi></>}</p>
+        </>:<>
+        <div className="flex flex-wrap items-center gap-2"><strong>{fields[check.field]}</strong>
+          <Badge tone={check.state==="consistent"?"success":check.state==="unknown"?"neutral":"warning"}>{labels[check.state]}</Badge></div>
+        {check.expected&&<p>{["issue_date","expiry_date"].includes(check.field)?t("Saisi dans le coffre","مدخل في الخزنة"):t("Dossier officiel","الملف الرسمي")} <bdi>{display(check.expected)}{check.field==="amount"?" MAD":""}</bdi></p>}
+        {check.observed&&<p>{t("Repéré dans la pièce","رُصد في الوثيقة")} <bdi>{display(check.observed)}{check.field==="amount"?" MAD":""}</bdi></p>}
+        {check.field==="amount"&&result.amount_source?.filename&&<Cite reference={reference} source={result.amount_source}/>}
+        {check.field==="specimen"&&<p>{t("Ce fichier est un modèle de test. Pour un dépôt réel, joignez une pièce établie et signée selon le règlement de consultation.","هذا نموذج اختبار. للإيداع الفعلي، أرفق وثيقة محرّرة وموقّعة وفق دفتر الاستشارة.")}</p>}
+        {result.facts.filter(fact=>fact.field===check.field).map((fact,index)=><blockquote key={index} className={flow.hint} dir="auto"><bdi>{fact.locator}</bdi> · {fact.quote}</blockquote>)}
+        </>}
+      </li>)}</ul>
+      {uncertainDates.length>0&&<p className={flow.hint}>{t("Dates à contrôler dans la pièce et le coffre. Renseignez la date de signature, puis l’échéance si elle est prévue.",
+        "راجع التواريخ في الوثيقة والخزنة. أدخل تاريخ التوقيع، ثم تاريخ الانتهاء إذا كان محددًا.")}</p>}
+      {result.facts.filter(fact=>fact.field==="unclassified_date").map((fact,index)=><p key={index} className={flow.hint}>{fields.unclassified_date} · <bdi>{fact.value} · {fact.locator} · {fact.quote}</bdi></p>)}
+      {result.facts.filter(fact=>fact.field==="requirement_evidence").map((fact,index)=><p key={index} className={flow.hint}>{t("Passage à comparer avec l’exigence","مقطع للمقارنة مع المتطلب")} · <bdi>{fact.locator} · {fact.quote}</bdi></p>)}
+    </section>}
+  </div>;
+}
+
+function VaultSelector({ item, docs, t, room, lang }: {item:Item;docs:VaultDoc[];t:T;room:Room["room"];lang:Lang}) {
   const [search,setSearch]=useState("");
   const [selected,setSelected]=useState(item.document_version_id ?? "");
+  const chosen=docs.find(doc=>doc.version_id===selected);
   const shown=docs.filter(doc=>doc.version_id===selected || (doc.title+" "+doc.filename).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   return <div className="min-w-0 space-y-2">
     <label className="block text-xs font-bold">{t("Rechercher dans le coffre-fort","ابحث في الخزنة")}
       <input type="search" className={fieldClass} value={search} onChange={event=>setSearch(event.target.value)}/>
     </label>
     <label className="block text-xs font-bold">{t("Choisir une pièce du coffre","اختر وثيقة من الخزنة")}
-      <select name="doc" className={fieldClass} value={selected} onChange={event=>setSelected(event.target.value)}>
+      <select name="doc" className={fieldClass} value={selected} onChange={event=>{
+        setSelected(event.target.value);
+        const confirmation=event.currentTarget.form?.elements.namedItem("confirmation");
+        if(confirmation instanceof HTMLSelectElement) confirmation.value="";
+      }}>
         <option value="">{t("Aucune pièce sélectionnée","لم تُحدّد وثيقة")}</option>
         {selected&&!shown.some(doc=>doc.version_id===selected)&&<option value={selected}>{item.filename ?? selected}</option>}
         {shown.map(doc=><option key={doc.id} value={doc.version_id}>{doc.title} · {doc.expiry_date ?? doc.filename}</option>)}
       </select>
     </label>
     {search && !shown.length && <p className={flow.hint}>{t("Aucun fichier ne correspond à cette recherche.","لا توجد وثيقة مطابقة للبحث.")}</p>}
-    {docs.find(doc=>doc.version_id===selected)?.expiry_date && <p className={flow.hint}>
-      {t("Expiration déclarée","انتهاء الصلاحية المصرح به")} · <bdi>{docs.find(doc=>doc.version_id===selected)?.expiry_date}</bdi>
+    {chosen?.expiry_date && <p className={flow.hint}>
+      {t("Expiration déclarée","انتهاء الصلاحية المصرح به")} · <bdi>{chosen.expiry_date}</bdi>
     </p>}
+    {chosen&&<ProofComparison key={chosen.version_id} version={chosen.version_id} lang={lang} t={t} reference={room.reference} kind={item.source.admin_document}
+      path={`/rooms/${room.id}/items/${item.id}/document-review`}/>}
   </div>;
 }
 
-function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="administrative", selected, onSelect }: {
-  data: Room; vault: Vault; t: T; run: Command; busy: boolean; onPricing: () => void; onUpload: (type?: string) => void;
+function Checklist({ data, vault, t, lang, run, busy, onPricing, onUpload, area="administrative", selected, onSelect }: {
+  data: Room; vault: Vault; t: T; lang:Lang; run: Command; busy: boolean; onPricing: () => void; onUpload: (type?: string) => void;
   area?:string; selected?:string; onSelect:(id?:string)=>void;
 }) {
   const uri=`/rooms/${data.room.id}`;
   const reviewNeeded=data.audit.some(issue=>issue.code==="scope" && issue.severity==="blocker");
   const [query,setQuery]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
-  const candidateItems=data.items.filter(item=>!item.source.section && (item.source.area ?? (item.source.envelope==="technique" ? "technical" : "administrative"))===area);
+  const [savedItem,setSavedItem]=useState<{id:string;message:string;error?:boolean}>();
+  const scoped=data.items.filter(item=>!item.source.section && (item.source.area ?? (item.source.envelope==="technique" ? "technical" : "administrative"))===area);
+  const guidance=scoped.filter(item=>item.source.guidance);
+  const conditional=scoped.filter(item=>item.source.condition&&!item.source.exempt&&!item.source.guidance&&item.source.applicability_origin!=="profile");
+  const candidateItems=scoped.filter(item=>!item.source.guidance && (!item.source.condition || item.source.applicable===true));
+  const conditions:Record<string,[string,string,string]>={
+    delegated:[t("Mode de signature","طريقة التوقيع"),t("Signature directe","توقيع مباشر"),t("Signature par délégation","توقيع بالتفويض")],
+    group:[t("Mode de candidature","طريقة الترشح"),t("Candidature individuelle","ترشح منفرد"),t("Candidature en groupement","ترشح ضمن تجمع")],
+    represented:[t("Qualité du signataire","صفة الموقّع"),t("Signe pour son propre compte","يوقّع باسمه"),t("Signe au nom du candidat","يوقّع نيابة عن المترشح")],
+    registered:[t("Immatriculation au registre du commerce","التسجيل في السجل التجاري"),t("Hors obligation d’immatriculation","غير ملزم بالتسجيل"),t("Soumis à l’immatriculation","ملزم بالتسجيل")],
+  };
   const filtered=candidateItems.filter(item=>(!statusFilter || itemState(item,data)===statusFilter)
     && (item.title+" "+item.requirement).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const forSubmission=filtered.filter(item=>item.stage!=="after_selection");
@@ -515,6 +660,7 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
   const renderItem=(item:Item)=>{
     const byArticle=item.source.check==="line_technical";
     const state=itemState(item,data);
+    const reviewReason=state==="review"?itemReviewReason(item,t):null;
     const requiredType=item.source.document_type ?? (["authority","guarantee"].includes(item.source.check ?? "") ? item.source.check : undefined);
     const compatible=vault.documents.filter(doc=>doc.scan_status==="clean" && (!requiredType || doc.document_type===requiredType
       || ["qualification","certification"].includes(requiredType) && ["qualification","certification"].includes(doc.document_type)));
@@ -522,7 +668,7 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
     const threshold=item.source.reference_threshold;
     return <div key={item.id} className={flow.requirementRow}>
       <button type="button" className={flow.requirementButton} aria-expanded={selected===item.id} aria-controls={`proof-${item.id}`}
-        onClick={()=>onSelect(selected===item.id?undefined:item.id)}>
+        onClick={()=>{setSavedItem(undefined);onSelect(selected===item.id?undefined:item.id);}}>
         <span><strong dir="auto">{item.title}</strong><small>
           {item.stage==="after_selection" ? t("Après sélection","بعد الاختيار") : state==="na" ? t("Dispense citée","إعفاء موثّق")
             : item.source.mandatory===null ? t("Applicabilité à confirmer","تحقق من الانطباق")
@@ -530,13 +676,15 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
           {item.filename && <> · <bdi>{item.filename}</bdi></>}{item.expiry_date && <> · <bdi>{item.expiry_date}</bdi></>}
           {item.source.filename&&<> · <bdi>{item.source.filename}{item.source.pages ? ` · p. ${item.source.pages}` : ""}</bdi></>}
         </small></span>
-        <span className={flow.tag} data-tone={state==="complete"||state==="na"?"ready":state==="expired"?"error":"attention"}>{t(...itemStates[state])}</span>
+        <span className={flow.tag} data-tone={state==="complete"||state==="na"?"ready":state==="expired"?"error":"attention"}>{reviewReason ?? t(...itemStates[state])}</span>
       </button>
       <div id={`proof-${item.id}`} className={flow.proofPanel} hidden={selected!==item.id}>
       {selected===item.id && <>
       <h4 className="text-xs font-semibold">{t("Extrait du dossier officiel","مقتطف من الملف الرسمي")}</h4>
       <p dir="auto" className="my-2 whitespace-pre-line text-sm">{item.requirement}</p>
       <Cite reference={data.room.reference} source={item.source}/>
+      {reviewReason&&<p className={flow.hint}>{reviewReason}. {item.document_status==="unknown"&&item.confirmation!=="to_sign"&&
+        <Link href="/preparation?view=vault" className={linkClass}>{t("Modifier les dates dans le coffre-fort","عدّل التواريخ في الخزنة")}</Link>}</p>}
       {state==="na" ? null : threshold ? <div className="my-3 space-y-2">
         <p>{t(`Seuil publié · ${threshold.minimum_count} attestations, chacune à ${threshold.estimate_percent} % de l’estimation du lot.`,
           `الحد المنشور · ${threshold.minimum_count} شهادات، كل واحدة بنسبة ${threshold.estimate_percent}٪ من تقدير الحصة.`)}</p>
@@ -548,14 +696,33 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
               <strong>{item.source.check==="guarantee" ? t("Joindre le récépissé de cette consultation","أرفق إيصال ضمان هذه المناقصة")
                 : t("Associer un justificatif","اربط الوثيقة الداعمة")}</strong>
               <p>{item.source.check==="guarantee" ? t("Prenez le justificatif émis pour ce marché ou ce lot. Vérifiez sa référence et le montant affiché sur la pièce.","استعمل الإثبات الصادر لهذه المناقصة أو الحصة. راجع المرجع والمبلغ الظاهرين في الوثيقة.")
+                : item.source.admin_document==="signer" ? t("Joignez la pièce qui établit les pouvoirs du signataire, par exemple un extrait des statuts ou le procès-verbal de sa nomination.",
+                  "أرفق الوثيقة التي تثبت صلاحية الموقّع، مثل مقتطف من النظام الأساسي أو محضر تعيينه.")
+                : item.source.admin_document==="delegation" ? t("Joignez l’acte qui autorise le délégataire à signer l’offre pour cette consultation.",
+                  "أرفق الوثيقة التي تمنح المفوَّض حق توقيع العرض لهذه المناقصة.")
                 : !compatible.length ? t("Aucun justificatif contrôlé ne correspond dans votre coffre.","لا توجد وثيقة مطابقة اجتازت الفحص في الخزنة.") : null}</p>
             </div>
             <button type="button" className={linkClass} onClick={()=>onUpload(requiredType)}>{t("Ajouter au coffre","أضف إلى الخزنة")}</button>
           </div>
-          <Form submit={busy} submitText={t("Enregistrer cette pièce","حفظ هذه الوثيقة")} onSubmit={form=>run(()=>preparation(`${uri}/items/${item.id}`,"PATCH",{
-          assignee:optional(form,"assignee"),due_date:optional(form,"due"),comments:optional(form,"comments"),
-          document_version_id:optional(form,"doc"),stage:flat(form,"stage")||item.stage,confirmation:optional(form,"confirmation"),
-        }))}>
+          <Form submit={busy} submitText={t("Enregistrer cette pièce","حفظ هذه الوثيقة")} feedback={savedItem?.id===item.id&&<span role={savedItem.error?"alert":"status"} className={`text-sm font-semibold ${savedItem.error?"text-red-800":"text-greenbrand"}`}>{savedItem.message}</span>}
+            onSubmit={form=>run(async()=>{
+              setSavedItem(undefined);
+              const document=optional(form,"doc");
+              const confirmation=optional(form,"confirmation");
+              try {
+                await preparation(`${uri}/items/${item.id}`,"PATCH",{
+                  assignee:optional(form,"assignee"),due_date:optional(form,"due"),comments:optional(form,"comments"),
+                  document_version_id:document,stage:flat(form,"stage")||item.stage,confirmation,
+                });
+              } catch (failure) {
+                setSavedItem({id:item.id,error:true,message:failure instanceof Error?failure.message:t("Enregistrement impossible.","تعذّر الحفظ.")});
+                return;
+              }
+              const message=document?(confirmation==="reviewed"?t("Pièce enregistrée et marquée comme vérifiée par votre entreprise.","حُفظت الوثيقة وسجلت شركتك مراجعتها."):
+                t("Pièce associée au dossier. La vérification reste à faire.","رُبطت الوثيقة بالملف وما زالت تحتاج إلى مراجعة.")):
+                t("Exigence mise à jour.","تم تحديث المتطلب.");
+              setSavedItem({id:item.id,message});
+            },false)}>
           {item.source.initial_stage==="unclassified" && <label className="space-y-1 text-xs font-bold">{t("Quand fournir cette pièce ?","متى تُقدّم هذه الوثيقة؟")}
             <select name="stage" className={fieldClass} defaultValue={item.stage}>
               <option value="unclassified">{t("À établir d’après le DCE","حدّده من الملف الرسمي")}</option>
@@ -563,7 +730,7 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
               <option value="after_selection">{t("Après sélection","بعد الاختيار")}</option>
             </select>
           </label>}
-          {(compatible.length>0 || !!item.document_version_id)&&<VaultSelector item={item} docs={compatible} t={t}/>}
+          {(compatible.length>0 || !!item.document_version_id)&&<VaultSelector item={item} docs={compatible} t={t} room={data.room} lang={lang}/>}
           {(procedure || compatible.length>0 || !!item.document_version_id)&&<label className="space-y-1 text-xs font-bold">{t("La pièce ou la consigne a-t-elle été vérifiée ?","هل راجعت الوثيقة أو التعليمات؟")}
             <select name="confirmation" className={fieldClass} defaultValue={item.confirmation??""}>
               <option value="">{t("À contrôler","للمراجعة")}</option>
@@ -586,6 +753,40 @@ function Checklist({ data, vault, t, run, busy, onPricing, onUpload, area="admin
   };
   return <section className={panel}>
     <h2 className={flow.sectionTitle}>{area==="technical"?t("Justificatifs techniques","الوثائق التقنية"):t("Dossier administratif","الملف الإداري")}</h2>
+    {conditional.length>0&&<details className={flow.disclosure}
+      open={conditional.some(item=>item.id===selected&&item.source.applicable==null)||undefined}>
+      <summary>{t("Configuration du dépôt","إعدادات الإيداع")}</summary>
+      <p className={flow.hint}>{t("Précisez les choix propres à cette candidature. La liste des pièces s’adapte automatiquement.",
+        "حدّد الخيارات الخاصة بهذا الترشح. تتحدّث قائمة الوثائق تلقائيًا.")}</p>
+      <div className={grid}>{conditional.filter((item,index)=>!conditions[item.source.condition??""] ||
+        conditional.findIndex(row=>row.source.condition===item.source.condition)===index).map(item=>{
+        const setting=conditions[item.source.condition??""];
+        const [label,negative,positive]=setting ?? [item.title,t("Sans objet","غير منطبق"),t("Pièce requise","وثيقة مطلوبة")];
+        return <div key={item.id} className="space-y-1">
+          <label className="block text-xs font-bold">{label}
+            <select className={fieldClass} disabled={busy} value={item.source.applicable==null?"":String(item.source.applicable)}
+              onChange={event=>{
+                const applicable=event.target.value==="true";
+                run(()=>preparation(`${uri}/items/${item.id}/applicability`,"PUT",{applicable}),false);
+              }}>
+              <option value="" disabled>{t("À préciser","يُحدّد حسب الترشح")}</option>
+              <option value="false">{negative}</option>
+              <option value="true">{positive}</option>
+            </select>
+          </label>
+          {!setting&&<p className={flow.hint}>{item.requirement}</p>}
+          <Cite reference={data.room.reference} source={item.source}/>
+        </div>;
+      })}</div>
+    </details>}
+    {guidance.length>0&&<details className={flow.disclosure}>
+      <summary>{t("Instructions du dossier officiel","تعليمات الملف الرسمي")}</summary>
+      {guidance.map(item=><div key={item.id} className="space-y-1 border-b border-line py-2">
+        <strong>{item.title}</strong><p dir="auto" className="text-sm">{item.requirement}</p>
+        <Cite reference={data.room.reference} source={item.source}/>
+        {item.source.envelope==="financier"&&<button type="button" className={linkClass} onClick={onPricing}>{t("Ouvrir la proposition financière","افتح العرض المالي")}</button>}
+      </div>)}
+    </details>}
     <div className={grid}>
       <label className="text-xs font-bold">{t("Rechercher une exigence","ابحث عن متطلب")}<input className={fieldClass} type="search" value={query} onChange={event=>setQuery(event.target.value)}/></label>
       <label className="text-xs font-bold">{t("Filtrer par état","تصفية حسب الحالة")}<select className={fieldClass} value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}>
@@ -1557,7 +1758,7 @@ function PreparationWorkspace({reference, requestedView, requestedLot, requested
           <div className={flow.subNav} role="group" aria-label={t("Documents de l’offre","وثائق العرض")}>
             {tasks.map(([key,fr,ar])=><button type="button" key={key} aria-pressed={pieceMode===key} onClick={()=>{setUploadType(undefined);setPieceMode(key);}}>{t(fr,ar)}</button>)}
           </div>
-          {pieceMode==="checklist"&&<Checklist data={activeRoom} vault={vault} t={t} run={run} busy={busy} onPricing={()=>onStep("price")}
+          {pieceMode==="checklist"&&<Checklist data={activeRoom} vault={vault} t={t} lang={lang} run={run} busy={busy} onPricing={()=>onStep("price")}
             selected={selectedRequirement} onSelect={setSelectedRequirement}
             onUpload={type=>{setUploadType(type);setPieceMode("vault");stepPanel.current?.focus();}}/>}
           {pieceMode==="models"&&<Drafts data={activeRoom} t={t} lang={lang} ai={documentAi} run={run} busy={busy} area="administrative"/>}
@@ -1572,7 +1773,7 @@ function PreparationWorkspace({reference, requestedView, requestedLot, requested
             onDirty={setProposalDirty} onSection={key=>{if(key!==proposalSection&&discardProposal()){setProposalSection(key);setProposalDirty(false);}}}/>
           <details className={flow.disclosure} open={!!selectedRequirement || undefined}>
             <summary>{t("Justificatifs et pièces techniques","الإثباتات والوثائق التقنية")}</summary>
-            <Checklist area="technical" data={activeRoom} vault={vault} t={t} run={run} busy={busy} onPricing={()=>onStep("price")}
+            <Checklist area="technical" data={activeRoom} vault={vault} t={t} lang={lang} run={run} busy={busy} onPricing={()=>onStep("price")}
               selected={selectedRequirement} onSelect={setSelectedRequirement}
               onUpload={type=>{if(!discardProposal())return;setProposalDirty(false);setUploadType(type);setStep("papers");setPieceMode("vault");}}/>
           </details>
