@@ -47,6 +47,21 @@ def test_run_ouvert_puis_cloture(client_memoire):
     assert runs[-1]["statut"] == "cloture"
 
 
+def test_manual_run_matches_and_judges_without_reporting(client_memoire):
+    etat = nouvel_etat("cron", "2026-11-17", True, "admin-test")
+    etat["sans_rapport"] = True
+    result = asyncio.run(construire_graphe(client_memoire).ainvoke(etat))
+
+    assert result["statut"] == "cloture"
+    assert [step["etape"] for step in result["mesures"]] == [
+        "ouvrir_run", "collecter", "collecter_documents",
+        "calculer_scores", "statuer", "cloturer_run",
+    ]
+    assert all(step["duration_s"] >= 0 for step in result["mesures"])
+    assert "compagnon_digest" not in result["rapport"]
+    assert "compagnon_distribution" not in result["rapport"]
+
+
 def test_mode_backfill_traverse_toute_la_chaine(client_memoire):
     etat = lancer(client_memoire, mode="backfill")
     assert etat["statut"] == "cloture"

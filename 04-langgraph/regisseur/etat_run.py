@@ -19,6 +19,8 @@ class EtatRun(TypedDict, total=False):
     company_id: str                   # entreprise cible (enveloppe cahier §5.1)
     request_id: str                   # corrélateur de bout en bout
     collecte: str                     # auto | full | incremental | none
+    sans_rapport: bool
+    mesures: Annotated[list[dict], operator.add]
     demo: bool                        # True = agents simulés (rapports de test)
     message: str                      # entrée libre (chat) — facultatif en pipeline
     etapes: Annotated[list[str], operator.add]   # journal ordonné, fusionné

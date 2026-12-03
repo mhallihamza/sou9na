@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "04-langgraph" / "i
 
 from immediate_pipeline import calculer_maintenant, recalculer_decisions
 from dashboard_api import routeur as dashboard_router
-from daily_jobs import enqueue, list_companies as list_daily_companies, mark_init
+from daily_jobs import enqueue, enqueue_manual, list_companies as list_daily_companies, manual_status, mark_init
 
 app = FastAPI(title="Soukna Workflow API", version="1.1.0")
 
@@ -747,9 +747,22 @@ async def cron_scrape(request: Request) -> dict[str, Any]:
     return {"started": True, "mode": "cron", "schedule": "07:30 (Europe/Paris? Maroc UTC+1)"}
 
 
-@app.post("/run")
-async def run_pipeline_endpoint(_user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
-    return await _execute_pipeline()
+@app.post("/run", status_code=202)
+def run_pipeline_endpoint(_user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    companies = list_daily_companies()
+    if not companies:
+        raise HTTPException(409, "Aucune entreprise éligible au matching.")
+    batch_id, count, created = enqueue_manual(companies)
+    return {"status": "queued" if created else "already_queued", "batch_id": batch_id, "count": count}
+
+
+@app.get("/run/{batch_id}")
+def manual_pipeline_status(batch_id: uuid.UUID,
+                           _user: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    status = manual_status(str(batch_id))
+    if not status["total"]:
+        raise HTTPException(404, "Exécution manuelle introuvable.")
+    return status
 
 
 @app.get("/api/sectors", include_in_schema=False)

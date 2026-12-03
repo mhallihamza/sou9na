@@ -73,6 +73,8 @@ type Trace = {
   steps: Array<{ agent: string; duration_s: number | null; detail: string | null; created_at: string }>;
 };
 
+type PipelineStatus = { queued: number; running: number; succeeded: number; failed: number };
+
 type AdminConfig = {
   portal_enabled: boolean;
   llm_enabled: boolean;
@@ -359,6 +361,7 @@ export default function AdminPage() {
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pipeline, setPipeline] = useState<{ id: string; status?: PipelineStatus } | null>(null);
   const [toast, setToast] = useState("");
 
   type SourceRow = {
@@ -401,6 +404,30 @@ export default function AdminPage() {
       finally { setLoaded(true); }
     })();
   }, []);
+
+  const pipelineId = pipeline?.id;
+  useEffect(() => {
+    if (!pipelineId) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshPipeline() {
+      try {
+        const status = await api<PipelineStatus>(`/run/${pipelineId}`);
+        if (stopped) return;
+        setPipeline({ id: pipelineId!, status });
+        if (!status.queued && !status.running) {
+          await loadAll();
+          return;
+        }
+      } catch (exc) {
+        if (stopped) return;
+        setErr((exc as Error).message);
+      }
+      if (!stopped) timer = setTimeout(refreshPipeline, 5000);
+    }
+    void refreshPipeline();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [pipelineId]);
 
   async function loadAll() {
     const [s, c, o, cfg, mon, srcs] = await Promise.all([
@@ -487,10 +514,14 @@ export default function AdminPage() {
   async function runPipeline() {
     setMsg(""); setErr(""); setBusy(true);
     try {
-      const r = await api<{ status: string; ingested: number; matches: number; digests: number }>(
+      const r = await api<{ status: string; batch_id: string; count: number }>(
         "/run", { method: "POST", body: JSON.stringify({}) },
       );
-      setMsg(`Pipeline ${r.status} : ${r.ingested} opportunités, ${r.matches} matchs, ${r.digests} synthèses.`);
+      const action = r.status === "already_queued" ? "Déjà en file" : "Mis en file";
+      setPipeline({ id: r.batch_id });
+      setMsg(lang === "ar"
+        ? `المعالجة في الطابور لـ ${r.count} شركة، بدون تقارير. المعرّف ${r.batch_id}`
+        : `${action} pour ${r.count} entreprise(s), sans rapport. ID ${r.batch_id}`);
       await loadAll();
     } catch (exc) { setErr((exc as Error).message); }
     finally { setBusy(false); }
@@ -574,7 +605,7 @@ export default function AdminPage() {
              className="border border-line bg-white hover:bg-paper px-3 py-1.5 rounded-md text-xs font-semibold text-ink transition-all flex items-center gap-1.5">
             Appels d&apos;offres
           </a>
-          <button onClick={runPipeline} disabled={busy}
+          <button onClick={runPipeline} disabled={busy || !!(pipeline?.status?.queued || pipeline?.status?.running)}
                   className="bg-greenbrand hover:bg-[#18553f] text-white px-3 py-1.5 rounded-md text-xs font-bold transition-all disabled:opacity-60">
             {busy ? t("running") : t("runPipeline")}
           </button>
@@ -1181,6 +1212,11 @@ export default function AdminPage() {
       {tabsEl}
       <main className="max-w-[1400px] w-full mx-auto p-4 lg:p-8 space-y-6 flex-1">
         {msg && <div className="message message-ok">{msg}</div>}
+        {pipeline?.status && <p role="status" className="text-sm">
+          {lang === "ar"
+            ? `في الطابور ${pipeline.status.queued} · قيد التنفيذ ${pipeline.status.running} · نجح ${pipeline.status.succeeded} · فشل ${pipeline.status.failed}`
+            : `En file ${pipeline.status.queued} · En cours ${pipeline.status.running} · Réussis ${pipeline.status.succeeded} · Échecs ${pipeline.status.failed}`}
+        </p>}
         {err && <div className="message message-err">{err}</div>}
         {tab === "finances" && financesEl}
         {tab === "agents" && agentsEl}

@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from functools import partial
+import time
 
 from langgraph.graph import END, START, StateGraph
 
@@ -19,10 +19,32 @@ import noeuds_gate
 from etat_run import EtatRun
 
 
+_AGENTS = {
+    "collecter": "inspecteur",
+    "collecter_documents": "inspecteur",
+    "calculer_scores": "compagnon",
+    "statuer": "juge",
+    "composer_digest": "compagnon",
+    "distribuer": "compagnon",
+}
+
+
 def _lier(fonction, client):
     """Adapte un nœud (etat, client) au format LangGraph (etat)."""
     async def noeud(etat: EtatRun) -> dict:
-        return await fonction(etat, client)
+        start = time.monotonic()
+        resultat = await fonction(etat, client)
+        etape = fonction.__name__
+        rapport = next(iter(resultat.get("rapport", {}).values()), {})
+        resultat["mesures"] = [{
+            "agent": _AGENTS.get(etape, "regisseur"),
+            "etape": etape,
+            "duration_s": round(time.monotonic() - start, 3),
+            "status": "error" if resultat.get("erreurs") else
+                      "skipped" if etat.get("erreurs") and etape in _AGENTS else "ok",
+            "usage": rapport.get("llm_usage") if isinstance(rapport, dict) else None,
+        }]
+        return resultat
     return noeud
 
 
@@ -60,7 +82,11 @@ def construire_graphe(client):
     g.add_edge("collecter", "collecter_documents")
     g.add_edge("collecter_documents", "calculer_scores")
     g.add_edge("calculer_scores", "statuer")
-    g.add_edge("statuer", "composer_digest")
+    g.add_conditional_edges(
+        "statuer",
+        lambda etat: "cloturer_run" if etat.get("sans_rapport") else "composer_digest",
+        ["cloturer_run", "composer_digest"],
+    )
     g.add_edge("composer_digest", "distribuer")
     g.add_edge("distribuer", "cloturer_run")
     g.add_edge("cloturer_run", END)

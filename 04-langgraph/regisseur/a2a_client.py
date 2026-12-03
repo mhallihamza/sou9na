@@ -143,6 +143,8 @@ async def appeler_a2a(skill_id: str, donnees: dict,
         },
     }
     headers = {"Content-Type": "application/json"}
+    if donnees.get("request_id"):
+        headers["X-Correlation-ID"] = donnees["request_id"]
     token = _token_agent(cible["carte"])
     if token:
         headers["X-Internal-Token"] = token

@@ -41,6 +41,16 @@ listeners_ready() {
 previous=$(readlink -f "$root/current" || true)
 compose "$release" config --quiet
 compose "$release" pull
+# Apply the additive queue migration before starting the new worker.
+compose "$release" run -T --rm --no-deps api python -c '
+from contextlib import closing
+from pathlib import Path
+import db_cps
+with closing(db_cps.connect()) as connection, connection.transaction():
+    connection.execute("SELECT set_config(%s, %s, true)", ("lock_timeout", "5s"))
+    connection.execute("SELECT pg_advisory_xact_lock(610071307)")
+    connection.execute(Path("/app/02-backend/migrations/037_manual_pipeline.sql").read_text(encoding="utf-8"))
+'
 if compose "$release" up -d --force-recreate && healthy; then
   ln -sfn "$release" "$root/current.new"
   mv -Tf "$root/current.new" "$root/current"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -93,6 +94,33 @@ def enqueue_many(companies: list[str], mode: str = "auto",
         ).fetchall()
 
 
+def enqueue_manual(companies: list[str]) -> tuple[str, int, bool]:
+    with closing(db_cps.connect()) as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(610071307)")
+        active = conn.execute(
+            "SELECT batch_id FROM public.manual_workflow_jobs "
+            "WHERE state IN ('queued', 'running') LIMIT 1"
+        ).fetchone()
+        if active:
+            batch_id = active["batch_id"]
+            count = conn.execute(
+                "SELECT count(*) AS n FROM public.manual_workflow_jobs WHERE batch_id = %s",
+                (batch_id,),
+            ).fetchone()["n"]
+            return batch_id, count, False
+        batch_id = str(uuid.uuid4())
+        cursor = conn.execute(
+            f"""
+            INSERT INTO public.manual_workflow_jobs (run_date, company_id, mode, collecte, batch_id)
+            SELECT {_MOROCCO_DATE}, company_id, 'auto',
+                   CASE WHEN position = 1 THEN 'auto' ELSE 'none' END, %s
+            FROM unnest(%s::text[]) WITH ORDINALITY AS c(company_id, position)
+            """,
+            (batch_id, companies),
+        )
+        return batch_id, cursor.rowcount, True
+
+
 def latest() -> dict | None:
     rows = db_cps.query(
         "SELECT * FROM public.daily_workflow_jobs ORDER BY queued_at DESC LIMIT 1"
@@ -100,19 +128,33 @@ def latest() -> dict | None:
     return rows[0] if rows else None
 
 
+def manual_status(batch_id: str) -> dict:
+    return db_cps.query(
+        """SELECT count(*) AS total,
+                  count(*) FILTER (WHERE state = 'queued') AS queued,
+                  count(*) FILTER (WHERE state = 'running') AS running,
+                  count(*) FILTER (WHERE state = 'succeeded') AS succeeded,
+                  count(*) FILTER (WHERE state = 'failed') AS failed
+           FROM public.manual_workflow_jobs WHERE batch_id = %s""",
+        (batch_id,),
+    )[0]
+
+
 def recover_stale(hours: int = 2) -> int:
     """Un worker tombé ne doit pas bloquer la file pour toujours."""
     with closing(db_cps.connect()) as conn, conn.transaction():
-        cur = conn.execute(
-            """
-            UPDATE public.daily_workflow_jobs
-            SET state = 'queued', started_at = NULL
-            WHERE state = 'running'
-              AND (started_at IS NULL OR started_at < now() - make_interval(hours => %s))
-            """,
-            (hours,),
-        )
-        return cur.rowcount or 0
+        recovered = 0
+        for table in ("daily_workflow_jobs", "manual_workflow_jobs"):
+            recovered += conn.execute(
+                f"""
+                UPDATE public.{table}
+                SET state = 'queued', started_at = NULL
+                WHERE state = 'running'
+                  AND (started_at IS NULL OR started_at < now() - make_interval(hours => %s))
+                """,
+                (hours,),
+            ).rowcount
+        return recovered
 
 
 def claim() -> dict | None:
@@ -121,34 +163,52 @@ def claim() -> dict | None:
         # visible after commit and prevents another job using scraper files.
         conn.execute("SELECT pg_advisory_xact_lock(610071307)")
         recover_stale(int(os.getenv("SOU9NA_STALE_JOB_HOURS", "2")))
-        return conn.execute(
+        next_job = conn.execute(
             """
-            UPDATE public.daily_workflow_jobs
-            SET state = 'running', started_at = now()
-            WHERE (run_date, company_id) = (
-                SELECT run_date, company_id
-                FROM public.daily_workflow_jobs
-                WHERE state = 'queued'
-                ORDER BY queued_at, run_date, company_id
-                LIMIT 1
+            WITH jobs AS (
+                SELECT run_date, company_id, '' AS batch_id, state, queued_at, collecte
+                FROM public.daily_workflow_jobs WHERE state IN ('queued', 'running')
+                UNION ALL
+                SELECT run_date, company_id, batch_id, state, queued_at, collecte
+                FROM public.manual_workflow_jobs WHERE state IN ('queued', 'running')
             )
-            AND NOT EXISTS (
-                SELECT 1 FROM public.daily_workflow_jobs WHERE state = 'running'
-            )
-            RETURNING *
+            SELECT * FROM jobs WHERE state = 'queued'
+              AND NOT EXISTS (SELECT 1 FROM jobs WHERE state = 'running')
+            ORDER BY queued_at, run_date, (collecte = 'none'), company_id
+            LIMIT 1
             """
         ).fetchone()
+        if not next_job:
+            return None
+        table, identity, params = _job_identity(next_job)
+        claimed = conn.execute(
+            f"UPDATE public.{table} SET state = 'running', started_at = now() "
+            f"WHERE {identity} AND state = 'queued' RETURNING *",
+            params,
+        ).fetchone()
+        return claimed | {"batch_id": next_job["batch_id"]} if claimed else None
+
+
+def _job_identity(job: dict) -> tuple[str, str, tuple]:
+    if job.get("batch_id"):
+        return "manual_workflow_jobs", "batch_id = %s AND company_id = %s", (
+            job["batch_id"], job["company_id"],
+        )
+    return "daily_workflow_jobs", "run_date = %s AND company_id = %s", (
+        job["run_date"], job["company_id"],
+    )
 
 
 def finish(job: dict, exit_code: int) -> None:
+    table, identity, params = _job_identity(job)
     db_cps.execute(
-        """
-        UPDATE public.daily_workflow_jobs
+        f"""
+        UPDATE public.{table}
         SET state = %s, finished_at = now(), exit_code = %s
-        WHERE run_date = %s AND company_id = %s AND state = 'running'
+        WHERE {identity} AND started_at = %s AND state = 'running'
         """,
         ("succeeded" if exit_code == 0 else "failed", exit_code,
-         job["run_date"], job["company_id"]),
+         *params, job["started_at"]),
     )
 
 

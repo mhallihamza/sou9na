@@ -32,6 +32,7 @@ for _env_path in (_ROOT / "02-backend" / ".env",
             os.environ.setdefault(_key.strip(), _value.strip())
 
 from daily_jobs import claim, finish, mark_init  # noqa: E402
+from app import db  # noqa: E402
 import db_cps  # noqa: E402
 
 ROOT = _ROOT
@@ -58,8 +59,9 @@ def _mode_regisseur(mode: str) -> tuple[str, str]:
     return "cron", "incremental"
 
 
-def _appeler_regisseur(job: dict) -> dict:
+def _appeler_regisseur(job: dict, request_id: str) -> dict:
     mode_gate, collecte_defaut = _mode_regisseur(_resolve_mode(job))
+    manual = bool(job["batch_id"])
     collecte = (job.get("collecte") or "auto").strip()
     if collecte == "auto":
         collecte = collecte_defaut
@@ -79,14 +81,15 @@ def _appeler_regisseur(job: dict) -> dict:
                 "mode": mode_gate,
                 "date": date,
                 "company_id": company,
-                "request_id": str(uuid.uuid4()),
+                "request_id": request_id,
                 "run_id": f"run-{date}-{mode_gate}-{uuid.uuid4().hex[:6]}",
-                "source": "cron",
+                "source": "admin" if manual else "cron",
+                "sans_rapport": manual,
                 "collecte": collecte,
             },
         }]}},
     }
-    en_tete = {"Content-Type": "application/json"}
+    en_tete = {"Content-Type": "application/json", "X-Correlation-ID": request_id}
     if token:
         en_tete["X-Internal-Token"] = token
 
@@ -102,9 +105,6 @@ def _appeler_regisseur(job: dict) -> dict:
         rapport = corps["result"]["artifacts"][0]["parts"][0]["data"]
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"réponse A2A illisible : {str(corps)[:300]}") from exc
-    if rapport.get("statut") in ("echec", "rejete") or rapport.get("erreurs"):
-        raise RuntimeError(
-            f"run {rapport.get('statut')} — erreurs : {rapport.get('erreurs')}")
     return rapport
 
 
@@ -113,8 +113,20 @@ def run_job(job: dict) -> None:
                  job.get("run_date"), job.get("company_id"))
     exc: Exception | None = None
     rapport: dict = {}
+    started = time.monotonic()
+    request_id = None
     try:
-        rapport = _appeler_regisseur(job)
+        request_id = str(db.start_request(
+            job["batch_id"] or f"cron-{job['run_date']}", "system"
+        ))
+        db.execute("UPDATE lg_requests SET route = %s WHERE id = %s",
+                   ("pipeline_manual" if job["batch_id"] else "pipeline", request_id))
+    except Exception:
+        logging.exception("Impossible d'ouvrir la trace du run")
+    try:
+        rapport = _appeler_regisseur(job, request_id or str(uuid.uuid4()))
+        if rapport.get("statut") != "cloture" or rapport.get("erreurs"):
+            raise RuntimeError(f"Run {rapport.get('statut')} : {rapport.get('erreurs')}")
         logging.info("RÉGISSEUR terminé : %s", json.dumps(rapport.get("rapport", {}),
                                                           ensure_ascii=False)[:1500])
         exit_code = 0
@@ -124,31 +136,32 @@ def run_job(job: dict) -> None:
         exit_code = 1
 
     try:
-        mark_init(job["company_id"], "ready" if exit_code == 0 else "error",
-                  None if exit_code == 0 else str(exc))
+        if not job["batch_id"]:
+            mark_init(job["company_id"], "ready" if exit_code == 0 else "error",
+                      None if exit_code == 0 else str(exc))
     except Exception:                                # noqa: BLE001
         logging.exception("Impossible de mettre à jour init_status")
 
     try:
-        identifiant = db_cps.query_write(
-            """
-            INSERT INTO lg_requests
-              (message_id, sender_phone, route, outcome, error, finished_at, latency_ms)
-            VALUES (%s,%s,'pipeline',%s,%s,now(),0) RETURNING id::text AS id
-            """,
-            (f"run-{job['run_date']}-{job['company_id']}", job["company_id"],
-             "ok" if exit_code == 0 else "error",
-             None if exit_code == 0 else str(exc)[:300]),
-        )[0]["id"]
-        db_cps.execute(
-            "INSERT INTO lg_logs (request_id, agent, duration_s, detail) VALUES (%s,%s,%s,%s)",
-            (identifiant, "regisseur", 0.0,
-             json.dumps(rapport if exit_code == 0 else {"erreur": str(exc)[:300]},
-                        ensure_ascii=False)[:500]),
-        )
+        if request_id:
+            usage = {"in": 0, "out": 0}
+            for mesure in rapport.get("mesures", []):
+                tokens = mesure.get("usage") or {}
+                for key in usage:
+                    usage[key] += int(tokens.get(key) or 0)
+                detail = f"{mesure['etape']} · {mesure['status']}"
+                if tokens:
+                    detail += f" · {tokens.get('in', 0)} in / {tokens.get('out', 0)} out"
+                db.log_agent(request_id, mesure["agent"], mesure["duration_s"], detail)
+            db.log_agent(request_id, "regisseur", time.monotonic() - started,
+                         "Run terminé" if not exc else f"Échec : {str(exc)[:260]}")
+            db.finalize_request(
+                request_id, route="pipeline_manual" if job["batch_id"] else "pipeline",
+                outcome="ok" if not exc else "error",
+                error=str(exc)[:300] if exc else None, llm_usage=usage,
+            )
     except Exception:                                # noqa: BLE001
         logging.exception("Impossible d'écrire la trace du run")
-        identifiant = None
 
     while True:
         try:

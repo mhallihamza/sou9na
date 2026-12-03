@@ -101,6 +101,7 @@ async def orchestrer(requete: RequeteA2A, _=Depends(_auth)):
     collecte = str(data.get("collecte") or "")
 
     etat = nouvel_etat(mode, date, demo, run_id, company_id, request_id, collecte)
+    etat["sans_rapport"] = data.get("sans_rapport") is True
     etat["message"] = msg
     if not DATABASE_URL:
         etat["demo"] = True    # pas de base → jamais d'effets de bord réels
@@ -125,6 +126,7 @@ async def orchestrer(requete: RequeteA2A, _=Depends(_auth)):
                         "statut": etat_final.get("statut"),
                         "erreurs": etat_final.get("erreurs", []),
                         "rapport": etat_final.get("rapport", {}),
+                        "mesures": etat_final.get("mesures", []),
                     }}]}
             ]
         },
