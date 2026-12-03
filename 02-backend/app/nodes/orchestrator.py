@@ -47,7 +47,7 @@ def heuristic_intent(message: str) -> dict[str, Any]:
     # Langue : des caractères arabes → ar ; mots anglais explicites → en ; sinon fr.
     if any("\u0600" <= ch <= "\u06FF" for ch in message or ""):
         language = "ar"
-    elif has("hello", "what", "how", "price", "help", "opportunities", "summary"):
+    elif has("hello", "what", "how", "where", "price", "help", "opportunities", "summary"):
         language = "en"
     else:
         language = "fr"
@@ -58,6 +58,25 @@ def heuristic_intent(message: str) -> dict[str, Any]:
 def orchestrator_node(state: AgentState) -> dict[str, Any]:
     message = state.get("message") or ""
     fallback = heuristic_intent(message)
+
+    phone = state.get("sender_phone") or ""
+    company = db.get_company_by_phone(phone) if phone and phone != "system" else None
+    if phone and phone != "system" and (not company or company.get("status") == "suspended"):
+        return {"intent": "account_required", "language": fallback["language"], "company": None}
+
+    normalized = message.casefold()
+    navigation = (
+        "où " in normalized or "ou puis" in normalized or "where " in normalized
+        or "فين" in normalized or "أين" in normalized or "وين" in normalized
+        or "comment accéder" in normalized or "comment consulter" in normalized
+        or "كيف" in normalized and ("أطلع" in normalized or "أشوف" in normalized or "أجد" in normalized)
+    )
+    dashboard_topic = any(term in normalized for term in (
+        "dashboard", "tableau de bord", "opportunit", "rapport", "synthèse",
+        "report", "summary", "الفرص", "التقرير", "لوحة", "ملخص",
+    ))
+    if navigation and dashboard_topic:
+        return {"intent": "dashboard_help", "language": fallback["language"], "company": company}
 
     llm, _mode = make_llm()
     prompt = ORCHESTRATOR_SYSTEM + today_hint() + f"\n\nMESSAGE : {message!r}"
@@ -75,10 +94,6 @@ def orchestrator_node(state: AgentState) -> dict[str, Any]:
         else fallback["language"]
     extracted = parsed.get("extracted") if isinstance(parsed.get("extracted"), dict) else {}
 
-    company = None
-    phone = state.get("sender_phone") or ""
-    if phone and phone != "system":
-        company = db.get_company_by_phone(phone)
 
     return {
         "intent": intent,

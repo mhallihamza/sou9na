@@ -71,7 +71,7 @@ def render_digest(company: str, day: str, content: dict) -> dict[str, str]:
               {f'<p>{escape(str(note))}</p>' if note else ''}
               {risks_html}
               {f'<p style="color:#52635b;font-size:12px">{escape(source)}</p>' if source else ''}
-              <p style="margin:14px 0 0"><a href="{escape(detail)}" style="color:#17654b;font-weight:bold">Ouvrir le dossier Sou9na →</a></p>
+              <p style="margin:14px 0 0"><a href="{escape(detail)}" style="color:#17654b;font-weight:bold">Ouvrir le dossier CapMarchés →</a></p>
               {f'<p style="margin:8px 0 0"><a href="{escape(upstream)}" style="color:#17654b">Voir l’annonce sur le portail source ↗</a></p>' if upstream else ''}
             </td></tr>
           </table>""")
@@ -83,16 +83,16 @@ def render_digest(company: str, day: str, content: dict) -> dict[str, str]:
         "nom_client": company,
         "nb_appels_offres": str(len(items)),
         "lien_dashboard": dashboard,
-        "sujet": f"Sou9na — {len(items)} dossiers dans votre synthèse du {display_day}",
+        "sujet": f"CapMarchés — {len(items)} dossiers dans votre synthèse du {display_day}",
         "corps_html": f"""<div lang="fr" style="background:#f1f5f2;padding:24px;font-family:Arial,sans-serif;color:#163526">
           <div style="max-width:620px;margin:auto">
             <div style="background:#173e31;color:#fff;border-radius:12px;padding:24px">
-              <p style="margin:0;font-weight:bold">Sou9na</p>
+              <p style="margin:0;font-weight:bold">CapMarchés</p>
               <h1 style="font-size:25px;margin:8px 0">Votre synthèse du {display_day}</h1>
               <p style="margin:0">{escape(company)} · {escape(summary)}</p>
             </div>
             <div style="margin:18px 0">{''.join(cards) or '<p>Aucun dossier ouvert et documenté dans cette sélection.</p>'}</div>
-            <p><a href="{escape(dashboard)}" style="background:#173e31;color:#fff;border-radius:8px;padding:12px 18px;display:inline-block;text-decoration:none">Ouvrir Sou9na</a></p>
+            <p><a href="{escape(dashboard)}" style="background:#173e31;color:#fff;border-radius:8px;padding:12px 18px;display:inline-block;text-decoration:none">Ouvrir CapMarchés</a></p>
           </div>
         </div>""",
     }
@@ -121,7 +121,7 @@ def whatsapp_variables(company: str, day: str, content: dict) -> dict[str, str]:
 
 # Meta template `digest_decisions` (fr). Keep the order aligned with gabarits.py.
 WHATSAPP_BODY = (
-    "📋 *Sou9na | Synthèse du {{1}}*\n"
+    "📋 *CapMarchés | Synthèse du {{1}}*\n"
     "Bonjour {{2}}, voici vos décisions du jour.\n\n"
     "🟢 *À préparer* · {{3}}\n"
     "🟡 *À étudier* · {{4}}\n"
@@ -130,5 +130,5 @@ WHATSAPP_BODY = (
     "{{6}}\n\n"
     "🔗 *Dossiers et pièces officielles*\n"
     "{{7}}\n"
-    "Sou9na"
+    "CapMarchés"
 )

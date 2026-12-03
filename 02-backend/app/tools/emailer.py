@@ -58,7 +58,7 @@ def _send_via_brevo(to: str, subject: str, html: str, text: str) -> tuple[bool, 
         return None
     sender_email = _sender_email()
     payload: dict = {
-        "sender": {"name": "Soukna", "email": sender_email},
+        "sender": {"name": "CapMarchés", "email": sender_email},
         "to": [{"email": to}],
         "subject": subject,
     }

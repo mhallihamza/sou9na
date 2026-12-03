@@ -27,7 +27,7 @@ SEED_NOTICE = (
 )
 
 REGISTER_HINT = (
-    "Votre numéro n'est pas encore enregistré chez Soukna.\n\n"
+    "Votre numéro n'est pas encore enregistré chez CapMarchés.\n\n"
     "Créez le compte de votre entreprise sur le dashboard en renseignant "
     "votre numéro WhatsApp, puis revenez me voir ici."
 )
@@ -45,7 +45,7 @@ def _fmt_date(value: Any) -> str:
 def build_digest_text(company: dict[str, Any] | None, items: list[dict[str, Any]]) -> str:
     company = company or {}
     header = (
-        f"🏙️ SOUKNA — Synthèse du {date.today():%d/%m/%Y}\n"
+        f"🏙️ CapMarchés — Synthèse du {date.today():%d/%m/%Y}\n"
         f"Profil : {company.get('name', '')}\n"
     )
     if not items:
@@ -139,7 +139,7 @@ def digest_node(state: AgentState) -> dict[str, Any]:
             if company.get("channel_email") and company.get("email"):
                 ok, _detail = send_email(
                     str(company["email"]),
-                    f"Soukna — synthèse du {date.today():%d/%m/%Y}",
+                    f"CapMarchés — synthèse du {date.today():%d/%m/%Y}",
                     text,
                 )
                 if ok:

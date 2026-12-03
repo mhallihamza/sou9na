@@ -2,7 +2,7 @@
 serveur.py — Point d'entrée du serveur MCP "canaux".
 
 ADR-001 v2.6 : ce serveur est l'UNIQUE passerelle d'émission sortante
-(WhatsApp + Email) pour tout le système Sou9na. Expose 3 outils MCP :
+(WhatsApp + Email) pour tout le système CapMarchés. Expose 3 outils MCP :
 
   - envoyer_whatsapp    : envoie un message WhatsApp via un gabarit
   - envoyer_email       : envoie un email via un gabarit
@@ -182,7 +182,7 @@ async def envoyer_email(
         return {"succes": False, "erreur": str(exc)}
 
     gabarit = obtenir_gabarit(nom_gabarit)
-    sujet = variables.get("sujet", f"Sou9na — {gabarit.description}")
+    sujet = variables.get("sujet", f"CapMarchés — {gabarit.description}")
     # Si un corps HTML professionnel est fourni (par distribuer.py), l'utiliser.
     corps_html = variables.get("corps_html")
     if not corps_html:
